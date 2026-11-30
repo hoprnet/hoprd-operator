@@ -145,3 +145,20 @@ clusterHoprd:
       ##
       port: 4318
 
+    egressGateway:
+      ## @param clusterHoprd.networkPolicy.egressGateway.namespace Namespace of the built-in Gateway (the one of the operator). Ignored when `nodes.gateway.ref` is set
+      ##
+      namespace: "hoprd-operator"
+
+      ## @param clusterHoprd.networkPolicy.egressGateway.name Name of the built-in Gateway. Ignored when `nodes.gateway.ref` is set
+      ##
+      name: "hoprd-operator"
+
+      ## @param clusterHoprd.networkPolicy.egressGateway.portMin First p2p port the Gateway listens on (hoprdOperator.gateway.ports.min)
+      ##
+      portMin: 9000
+
+      ## @param clusterHoprd.networkPolicy.egressGateway.portMax Last p2p port the Gateway listens on (hoprdOperator.gateway.ports.max)
+      ##
+      portMax: 10000
+

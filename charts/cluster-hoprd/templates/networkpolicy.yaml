@@ -36,4 +36,20 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.clusterHoprd.networkPolicy.egressOtlp.port }}
+    # The public address of a node is the one of the Gateway, so a node that dials another node of the cluster reaches the
+    # proxy pods of the Gateway (the load balancer IP is translated before the policy is evaluated)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.clusterHoprd.nodes.gateway.ref.namespace | default .Values.clusterHoprd.networkPolicy.egressGateway.namespace }}
+          podSelector:
+            matchLabels:
+              gateway.envoyproxy.io/owning-gateway-name: {{ .Values.clusterHoprd.nodes.gateway.ref.name | default .Values.clusterHoprd.networkPolicy.egressGateway.name }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.clusterHoprd.networkPolicy.egressGateway.portMin }}
+          endPort: {{ .Values.clusterHoprd.networkPolicy.egressGateway.portMax }}
+        - protocol: UDP
+          port: {{ .Values.clusterHoprd.networkPolicy.egressGateway.portMin }}
+          endPort: {{ .Values.clusterHoprd.networkPolicy.egressGateway.portMax }}
 {{- end }}
