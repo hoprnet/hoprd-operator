@@ -20,6 +20,6 @@ jobs:
       # pull_request_target runs with write access: the labeler only reads the
       # config from the base branch and the changed file names, it never checks
       # out or executes code from the pull request.
-      - uses: actions/labeler@a4c9e93145dff057e9782320b30e8b5e57174f4d # main on 22.01.2026
+      - uses: actions/labeler@e418da8824fe5e9edfa64aae6cd5648b895283c4 # main on 22.01.2026
         with:
           sync-labels: true
