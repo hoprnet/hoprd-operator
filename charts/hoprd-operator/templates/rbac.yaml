@@ -124,6 +124,8 @@ rules:
   - identitypools/status
   - identityhoprds
   - identityhoprds/status
+  - identityclaims
+  - identityclaims/status
   - clusterhoprds
   - clusterhoprds/status
   - hoprds

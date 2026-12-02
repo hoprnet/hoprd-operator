@@ -12,6 +12,27 @@ pub struct OperatorConfig {
     pub kubectl_image: String,
     pub persistence: PersistenceConfig,
     pub webhook: WebhookConfig,
+    /// Limits of the `IdentityClaim` resources. Optional, so the configuration of previous releases keeps working
+    #[serde(default)]
+    pub identity_claim: IdentityClaimConfig,
+}
+
+/// Settings of the `IdentityClaim` resources
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Hash)]
+pub struct IdentityClaimConfig {
+    /// Maximum lifetime, in hours, that a claim can request
+    #[serde(default = "default_claim_max_lifetime_hours")]
+    pub max_lifetime_hours: u64,
+}
+
+fn default_claim_max_lifetime_hours() -> u64 {
+    48
+}
+
+impl Default for IdentityClaimConfig {
+    fn default() -> Self {
+        Self { max_lifetime_hours: default_claim_max_lifetime_hours() }
+    }
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Hash)]
@@ -133,6 +154,15 @@ mod tests {
         let mut config = gateway(9000, 10000);
         config.certificate_issuer.name = String::new();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn claim_max_lifetime_defaults_to_48_hours() {
+        assert_eq!(IdentityClaimConfig::default().max_lifetime_hours, 48);
+        let config: IdentityClaimConfig = serde_yml::from_str("{}").expect("the config is parseable");
+        assert_eq!(config.max_lifetime_hours, 48);
+        let config: IdentityClaimConfig = serde_yml::from_str("max_lifetime_hours: 12").expect("the config is parseable");
+        assert_eq!(config.max_lifetime_hours, 12);
     }
 
     #[test]

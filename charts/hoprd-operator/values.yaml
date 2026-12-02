@@ -135,6 +135,11 @@ hoprdOperator:
     ##
     metricExportInterval: ""
 
+  identityClaim:
+    ## @param hoprdOperator.identityClaim.maxLifetimeHours Maximum lifetime, in hours, that an IdentityClaim can request
+    ##
+    maxLifetimeHours: 48
+
   persistence:
     ## @param hoprdOperator.persistence.size Size of the persistence Volume
     ##

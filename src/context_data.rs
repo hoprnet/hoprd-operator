@@ -10,7 +10,7 @@ use kube::{
     Api, Client, Resource, ResourceExt, api::{ListParams, Patch, PatchParams}, runtime::events::{Recorder, Reporter}, runtime::reflector::{self, store::Writer, Store}
 };
 
-use crate::{ model::Error, events::ResourceEvent, hoprd::hoprd_resource::Hoprd, identity_hoprd::identity_hoprd_resource::IdentityHoprd, identity_pool::identity_pool_resource::{IdentityPool, IdentityPoolPhaseEnum},
+use crate::{ constants, identity_claim::identity_claim_resource::IdentityClaim, model::Error, events::ResourceEvent, hoprd::hoprd_resource::Hoprd, identity_hoprd::identity_hoprd_resource::IdentityHoprd, identity_pool::identity_pool_resource::{IdentityPool, IdentityPoolPhaseEnum},
     operator_config::OperatorConfig,
 };
 
@@ -123,7 +123,7 @@ impl ContextData {
             .cloned()
             .collect::<Vec<IdentityHoprd>>();
         let api_hoprd = Api::<Hoprd>::all(self.client.clone());
-        let all_hoprds: Vec<String> = api_hoprd
+        let hoprd_holders: Vec<String> = api_hoprd
             .list(&ListParams::default())
             .await
             .map_err(|e| {
@@ -134,13 +134,27 @@ impl ContextData {
             .iter()
             .map(|hoprd| format!("{}-{}", hoprd.namespace().unwrap_or_default(), hoprd.name_any()))
             .collect();
+        // An identity can also be held by an IdentityClaim, which must not be mistaken for a Hoprd node that no longer exists
+        let api_claims = Api::<IdentityClaim>::all(self.client.clone());
+        let claim_holders: Vec<String> = api_claims
+            .list(&ListParams::default())
+            .await
+            .map_err(|e| {
+                error!("Could not fetch IdentityClaim: {}", e);
+                "Could not fetch IdentityClaim".to_string()
+            })?
+            .items
+            .iter()
+            .map(|claim| format!("{}-{}{}", claim.namespace().unwrap_or_default(), constants::IDENTITY_CLAIM_HOLDER_PREFIX, claim.name_any()))
+            .collect();
+        let all_holders: Vec<String> = hoprd_holders.into_iter().chain(claim_holders).collect();
         // Unlock identities that no longer have a corresponding hoprd
         for identity_hoprd in locked_identities {
             let Some(hoprd_node_name) = identity_hoprd.status.as_ref().and_then(|status| status.hoprd_node_name.as_ref()) else {
                 continue;
             };
             let identity_full_name = format!("{}-{}", identity_hoprd.namespace().unwrap_or_default(), hoprd_node_name);
-            if !all_hoprds.contains(&identity_full_name) {
+            if !all_holders.contains(&identity_full_name) {
                 // Remove hoprd relationship. A failure on one identity must not prevent synchronizing the others
                 if let Err(error) = identity_hoprd.unlock(Arc::new(self.clone())).await {
                     error!("Could not synchronize identity {}: {}", identity_full_name, error);

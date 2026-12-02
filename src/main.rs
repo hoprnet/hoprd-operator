@@ -13,6 +13,7 @@ mod constants;
 mod context_data;
 mod events;
 mod hoprd;
+mod identity_claim;
 mod identity_hoprd;
 mod identity_pool;
 pub mod model;
@@ -95,13 +96,15 @@ async fn start_controllers(operator_config: operator_config::OperatorConfig) -> 
     info!("Starting Controllers...");
     let controller_identity_pool = identity_pool::identity_pool_controller::run(client.clone(), context_data.clone(), cron_job_faucet_writer).fuse();
     let controller_identity_hoprd = identity_hoprd::identity_hoprd_controller::run(client.clone(), context_data.clone()).fuse();
+    let controller_identity_claim = identity_claim::identity_claim_controller::run(client.clone(), context_data.clone()).fuse();
     let controller_hoprd = hoprd::hoprd_controller::run(client.clone(), context_data.clone(), deployment_writer).fuse();
     let controller_cluster = cluster::cluster_controller::run(client.clone(), context_data.clone()).fuse();
 
-    pin_mut!(controller_identity_pool, controller_identity_hoprd, controller_hoprd, controller_cluster);
+    pin_mut!(controller_identity_pool, controller_identity_hoprd, controller_identity_claim, controller_hoprd, controller_cluster);
     select! {
         () = controller_identity_pool => println!("Controller IdentityPool exited"),
         () = controller_identity_hoprd => println!("Controller IdentityHoprd exited"),
+        () = controller_identity_claim => println!("Controller IdentityClaim exited"),
         () = controller_hoprd => println!("Controller Hoprd exited"),
         () = controller_cluster => println!("Controller ClusterHoprd exited"),
     }

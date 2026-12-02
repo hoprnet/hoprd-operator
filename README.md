@@ -43,6 +43,35 @@ status:
   phase: Ready
   size: 7
 ````
+- **IdentityClaim**: This resource lets a workload that is not a `Hoprd` node (for example, any other pod) borrow a `Ready` identity of an `IdentityPool` for a limited time. The `spec.lifetime` is compulsory (`30m`, `24h`, `2d`...) and cannot exceed the maximum configured in the operator (`hoprdOperator.identityClaim.maxLifetimeHours`, `48` by default). The spec is immutable.
+  The claim goes through the phases `Pending` (waiting for a `Ready` identity, it is retried every few seconds), `Bound`, `Expired` and `Failed` (invalid lifetime). On `Bound`, the operator locks the identity and creates a `Secret` with the same name as the claim, with two keys meant to be mounted as a folder:
+  - `.hopr.id`: the decoded content of the identity file.
+  - `.env-hoprd`: the variables `HOPRD_PASSWORD`, `HOPRD_SAFE_ADDRESS` and `HOPRD_MODULE_ADDRESS`, one `KEY=value` per line.
+
+  When the lifetime elapses (`status.expiresAt`), or the claim is deleted, the `Secret` is removed and the identity returns to the pool. The lifetime starts counting when the claim is bound, not when it is created.
+````
+apiVersion: hoprnet.org/v1alpha3
+kind: IdentityClaim
+metadata:
+  name: my-pod-identity
+  namespace: core-team
+spec:
+  identityPoolName: hoprd-core-rotsee
+  lifetime: 24h
+````
+  The requester only needs RBAC on `identityclaims` (create/get/watch/delete) and on the `Secret`s in its own namespace, and mounts the secret as a volume:
+````
+volumes:
+  - name: hopr-identity
+    secret:
+      secretName: my-pod-identity
+volumeMounts:
+  - name: hopr-identity
+    mountPath: /app/hoprd-identity
+    readOnly: true
+````
+  Wait for it with `kubectl wait identityclaim/my-pod-identity --for=jsonpath='{.status.phase}'=Bound`. Note that the identity (and its password) is shared with whoever held it before, so the claim does not rotate keys.
+
 - **IdentityHoprd**: This resource manages the identity of a Hoprd resource. A `IdentityHoprd` always belongs to a `IdentityPool`. This resource stores all the information that is needed to be able to run a Hoprd node. It contains the base64 encoded format of the identity file, the peerId, node address, safe address and module address. The only missing part to run the node is the identity password which is stored in the `Secret` referenced by the `IdentityPool` to which this resource belongs. On the creation of a `IdentityHoprd` resource, the operator will create the persistent volume claim. This means that the storage of the node is not linked to the `Hoprd` resource but to the `IdentityHoprd` resources, being able to remove the `Hoprd` resources or scale it down without loosing the database of the `IdentityHoprd`.
 Bellow is described the contents of a sample IdentityHoprd which is in used by the HoprdNode named `hoprd-core-rotsee-1`.
 ````
