@@ -28,8 +28,8 @@ use futures::{
     pin_mut,
     select,
 };
-use tracing::{info};
-use tracing_subscriber::{Layer, layer::SubscriberExt};
+use tracing::info;
+use tracing_subscriber::{layer::SubscriberExt, Layer};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -41,7 +41,7 @@ async fn main() -> Result<()> {
     // 2. Load operator configuration
     let operator_config = load_operator_config().await.map_err(|e| anyhow!("Failed to load operator configuration: {e}"))?;
 
-    // 3. Determine operator mode and start appropriate components  
+    // 3. Determine operator mode and start appropriate components
     let mode = std::env::var("OPERATOR_MODE").unwrap_or_else(|_| "controller".into());
     match mode.as_str() {
         "webhook" => {
@@ -111,25 +111,20 @@ async fn start_controllers(operator_config: operator_config::OperatorConfig) -> 
     Ok(())
 }
 
-
-    // let subscriber = FmtSubscriber::builder().with_env_filter(EnvFilter::from_default_env()).finish();
-    // tracing::subscriber::set_global_default(subscriber).expect("setting default subscriber failed");
+// let subscriber = FmtSubscriber::builder().with_env_filter(EnvFilter::from_default_env()).finish();
+// tracing::subscriber::set_global_default(subscriber).expect("setting default subscriber failed");
 
 fn init_logger() -> anyhow::Result<()> {
     let env_filter = match tracing_subscriber::EnvFilter::try_from_default_env() {
         Ok(filter) => filter,
         Err(_) => tracing_subscriber::filter::EnvFilter::new("info")
             .add_directive("kube=info".parse()?)
-            .add_directive("kube_client=info".parse()?)
+            .add_directive("kube_client=info".parse()?),
     };
 
     let registry = tracing_subscriber::Registry::default().with(env_filter);
 
-    let format = tracing_subscriber::fmt::layer()
-        .with_level(true)
-        .with_target(true)
-        .with_thread_ids(true)
-        .with_thread_names(false);
+    let format = tracing_subscriber::fmt::layer().with_level(true).with_target(true).with_thread_ids(true).with_thread_names(false);
 
     let format = format.json().boxed();
 

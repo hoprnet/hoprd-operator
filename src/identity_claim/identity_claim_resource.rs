@@ -90,7 +90,9 @@ pub fn parse_lifetime(text: &str) -> Result<Duration, String> {
         Some('d') => 86400,
         _ => return Err(format!("lifetime '{text}' must end with a unit: s, m, h or d (e.g. 48h)")),
     };
-    let amount: u64 = text[..text.len() - 1].parse().map_err(|_| format!("lifetime '{text}' must be a positive integer followed by a unit (e.g. 48h)"))?;
+    let amount: u64 = text[..text.len() - 1]
+        .parse()
+        .map_err(|_| format!("lifetime '{text}' must be a positive integer followed by a unit (e.g. 48h)"))?;
     if amount == 0 {
         return Err("lifetime must be greater than zero".to_owned());
     }
@@ -157,7 +159,8 @@ impl IdentityClaim {
         };
         let pool_api: Api<IdentityPool> = Api::namespaced(client.clone(), &namespace);
         let Some(identity_pool) = pool_api.get_opt(&self.spec.identity_pool_name).await? else {
-            self.wait(&context_data, format!("IdentityPool {} not found in namespace {namespace}", self.spec.identity_pool_name)).await?;
+            self.wait(&context_data, format!("IdentityPool {} not found in namespace {namespace}", self.spec.identity_pool_name))
+                .await?;
             return Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_LONG_FREQUENCY)));
         };
         // Everything that can fail is checked before locking, so a failure does not need to roll back a lock
@@ -165,7 +168,8 @@ impl IdentityClaim {
         self.check_secret_is_free(&client).await?;
 
         let Some(identity) = self.lock_identity(&context_data).await? else {
-            self.wait(&context_data, format!("No Ready identity available in IdentityPool {}", self.spec.identity_pool_name)).await?;
+            self.wait(&context_data, format!("No Ready identity available in IdentityPool {}", self.spec.identity_pool_name))
+                .await?;
             return Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY)));
         };
         let identity_name = identity.name_any();
@@ -175,8 +179,15 @@ impl IdentityClaim {
             return Err(error);
         }
         let expires_at = chrono::Utc::now() + chrono::Duration::from_std(lifetime).map_err(|e| Error::UserInputError(e.to_string()))?;
-        self.update_status(client.clone(), IdentityClaimPhaseEnum::Bound, Some(identity_name.clone()), Some(self.name_any()), Some(expires_at.to_rfc3339()), None)
-            .await?;
+        self.update_status(
+            client.clone(),
+            IdentityClaimPhaseEnum::Bound,
+            Some(identity_name.clone()),
+            Some(self.name_any()),
+            Some(expires_at.to_rfc3339()),
+            None,
+        )
+        .await?;
         context_data.send_event(&identity_pool, IdentityPoolEventEnum::Locked, Some(self.holder_name())).await;
         context_data.send_event(&identity, IdentityHoprdEventEnum::InUse, Some(self.holder_name())).await;
         context_data.send_event(self, IdentityClaimEventEnum::Bound, Some(identity_name.clone())).await;
@@ -199,7 +210,8 @@ impl IdentityClaim {
         }
         let client = context_data.client.clone();
         self.release(&context_data).await?;
-        self.update_status(client, IdentityClaimPhaseEnum::Expired, None, None, None, Some("The lifetime of the claim has elapsed".to_owned())).await?;
+        self.update_status(client, IdentityClaimPhaseEnum::Expired, None, None, None, Some("The lifetime of the claim has elapsed".to_owned()))
+            .await?;
         context_data.send_event(self, IdentityClaimEventEnum::Expired, None).await;
         info!("IdentityClaim {} in namespace {} expired", self.name_any(), self.require_namespace()?);
         Ok(Action::await_change())
@@ -222,7 +234,10 @@ impl IdentityClaim {
         let identity_api: Api<IdentityHoprd> = Api::namespaced(client.clone(), &namespace);
         // Looked up by holder instead of by `status.identityName`, so a lock that was never recorded in the status is released too
         for identity in identity_api.list(&ListParams::default()).await? {
-            let held = identity.status.as_ref().is_some_and(|status| status.phase == IdentityHoprdPhaseEnum::InUse && status.hoprd_node_name.as_deref() == Some(holder.as_str()));
+            let held = identity
+                .status
+                .as_ref()
+                .is_some_and(|status| status.phase == IdentityHoprdPhaseEnum::InUse && status.hoprd_node_name.as_deref() == Some(holder.as_str()));
             if held && identity.spec.identity_pool_name == self.spec.identity_pool_name {
                 identity.unlock(context_data.clone()).await?;
             }
@@ -250,7 +265,9 @@ impl IdentityClaim {
         let mut identities = identity_pool.get_pool_identities(client.clone()).await?;
         identities.sort_by_key(|identity| identity.name_any());
         let phase_of = |identity: &IdentityHoprd| identity.status.as_ref().map(|status| (status.phase, status.hoprd_node_name.clone()));
-        let already_mine = identities.iter().find(|identity| phase_of(identity).is_some_and(|(phase, node)| phase == IdentityHoprdPhaseEnum::InUse && node.as_deref() == Some(holder.as_str())));
+        let already_mine = identities
+            .iter()
+            .find(|identity| phase_of(identity).is_some_and(|(phase, node)| phase == IdentityHoprdPhaseEnum::InUse && node.as_deref() == Some(holder.as_str())));
         let ready = identities.iter().find(|identity| phase_of(identity).is_some_and(|(phase, _)| phase == IdentityHoprdPhaseEnum::Ready));
         if let Some(identity) = already_mine {
             return Ok(Some(identity.clone()));
@@ -288,7 +305,10 @@ impl IdentityClaim {
     async fn check_secret_is_free(&self, client: &Client) -> Result<(), Error> {
         let api: Api<Secret> = Api::namespaced(client.clone(), &self.require_namespace()?);
         match api.get_opt(&self.name_any()).await? {
-            Some(secret) if !self.owns(&secret) => Err(Error::UserInputError(format!("A Secret named {} that is not owned by this IdentityClaim already exists", self.name_any()))),
+            Some(secret) if !self.owns(&secret) => Err(Error::UserInputError(format!(
+                "A Secret named {} that is not owned by this IdentityClaim already exists",
+                self.name_any()
+            ))),
             _ => Ok(()),
         }
     }
@@ -323,9 +343,13 @@ impl IdentityClaim {
     /// Reports that the claim keeps waiting, avoiding a status write (and its event) on every retry
     async fn wait(&self, context_data: &Arc<ContextData>, message: String) -> Result<(), Error> {
         warn!("IdentityClaim {} is pending: {message}", self.name_any());
-        let already_reported = self.status.as_ref().is_some_and(|status| status.phase == IdentityClaimPhaseEnum::Pending && status.message.as_deref() == Some(message.as_str()));
+        let already_reported = self
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == IdentityClaimPhaseEnum::Pending && status.message.as_deref() == Some(message.as_str()));
         if !already_reported {
-            self.update_status(context_data.client.clone(), IdentityClaimPhaseEnum::Pending, None, None, None, Some(message)).await?;
+            self.update_status(context_data.client.clone(), IdentityClaimPhaseEnum::Pending, None, None, None, Some(message))
+                .await?;
         }
         Ok(())
     }
@@ -346,7 +370,14 @@ impl IdentityClaim {
         message: Option<String>,
     ) -> Result<(), Error> {
         let api: Api<IdentityClaim> = Api::namespaced(client, &self.require_namespace()?);
-        let status = IdentityClaimStatus { phase, observed_generation: self.metadata.generation.unwrap_or(0), identity_name, secret_name, expires_at, message };
+        let status = IdentityClaimStatus {
+            phase,
+            observed_generation: self.metadata.generation.unwrap_or(0),
+            identity_name,
+            secret_name,
+            expires_at,
+            message,
+        };
         utils::patch_status(&api, &self.require_name()?, &status).await?;
         Ok(())
     }
@@ -384,7 +415,13 @@ mod tests {
 
     #[test]
     fn holder_name_cannot_collide_with_a_node_name() {
-        let claim = IdentityClaim { metadata: ObjectMeta { name: Some("my-claim".to_owned()), ..ObjectMeta::default() }, ..IdentityClaim::default() };
+        let claim = IdentityClaim {
+            metadata: ObjectMeta {
+                name: Some("my-claim".to_owned()),
+                ..ObjectMeta::default()
+            },
+            ..IdentityClaim::default()
+        };
         assert_eq!(claim.holder_name(), "claim/my-claim");
         assert!(claim.holder_name().contains('/'));
     }
@@ -392,10 +429,17 @@ mod tests {
     #[test]
     fn env_file_has_the_three_variables() {
         let identity = IdentityHoprd {
-            spec: IdentityHoprdSpec { safe_address: "0xsafe".to_owned(), module_address: "0xmodule".to_owned(), ..IdentityHoprdSpec::default() },
+            spec: IdentityHoprdSpec {
+                safe_address: "0xsafe".to_owned(),
+                module_address: "0xmodule".to_owned(),
+                ..IdentityHoprdSpec::default()
+            },
             ..IdentityHoprd::default()
         };
-        assert_eq!(env_file_content("secret", &identity), "HOPRD_PASSWORD=secret\nHOPRD_SAFE_ADDRESS=0xsafe\nHOPRD_MODULE_ADDRESS=0xmodule\n");
+        assert_eq!(
+            env_file_content("secret", &identity),
+            "HOPRD_PASSWORD=secret\nHOPRD_SAFE_ADDRESS=0xsafe\nHOPRD_MODULE_ADDRESS=0xmodule\n"
+        );
     }
 
     #[test]

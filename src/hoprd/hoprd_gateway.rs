@@ -15,11 +15,7 @@ use gateway_api::{
     udproutes::{UdpRoute, UdpRouteParentRefs, UdpRouteRules, UdpRouteRulesBackendRefs, UdpRouteSpec},
 };
 use k8s_openapi::{api::core::v1::Secret, apimachinery::pkg::apis::meta::v1::OwnerReference, NamespaceResourceScope};
-use kube::{
-    api::ListParams,
-    core::ObjectMeta,
-    Api, Resource, ResourceExt,
-};
+use kube::{api::ListParams, core::ObjectMeta, Api, Resource, ResourceExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -76,8 +72,16 @@ pub struct GatewayTarget {
 impl GatewayTarget {
     pub fn for_hoprd(config: &GatewayConfig, hoprd: &Hoprd) -> Self {
         match hoprd.spec.gateway.as_ref().and_then(|gateway| gateway.gateway_ref.as_ref()) {
-            Some(gateway_ref) => Self { name: gateway_ref.name.clone(), namespace: gateway_ref.namespace.clone(), builtin: false },
-            None => Self { name: config.gateway_name.clone(), namespace: config.gateway_namespace.clone(), builtin: true },
+            Some(gateway_ref) => Self {
+                name: gateway_ref.name.clone(),
+                namespace: gateway_ref.namespace.clone(),
+                builtin: false,
+            },
+            None => Self {
+                name: config.gateway_name.clone(),
+                namespace: config.gateway_namespace.clone(),
+                builtin: true,
+            },
         }
     }
 }
@@ -162,13 +166,23 @@ fn loses_port_conflict(created: &ListenerSet, others: &[ListenerSet]) -> bool {
 
 /// Orders two ListenerSets the way the Gateway API resolves conflicts: the oldest wins, and `namespace/name` breaks ties
 fn precedence(a: &ListenerSet, b: &ListenerSet) -> Ordering {
-    let key = |listener_set: &ListenerSet| (listener_set.meta().creation_timestamp.clone(), format!("{}/{}", listener_set.namespace().unwrap_or_default(), listener_set.name_any()));
+    let key = |listener_set: &ListenerSet| {
+        (
+            listener_set.meta().creation_timestamp.clone(),
+            format!("{}/{}", listener_set.namespace().unwrap_or_default(), listener_set.name_any()),
+        )
+    };
     key(a).cmp(&key(b))
 }
 
 /// Recovers the p2p port of a node from its ListenerSet
 fn p2p_port_of(listener_set: &ListenerSet) -> Option<u16> {
-    listener_set.spec.listeners.iter().find(|listener| listener.name == P2P_TCP_LISTENER).and_then(|listener| u16::try_from(listener.port).ok())
+    listener_set
+        .spec
+        .listeners
+        .iter()
+        .find(|listener| listener.name == P2P_TCP_LISTENER)
+        .and_then(|listener| u16::try_from(listener.port).ok())
 }
 
 fn labels_of(hoprd: &Hoprd, name: &str) -> BTreeMap<String, String> {
@@ -196,18 +210,39 @@ fn build_listeners(hostname: &str, tls_secret: &str, p2p_port: u16) -> Vec<Liste
             hostname: Some(hostname.to_owned()),
             tls: Some(ListenerSetListenersTls {
                 mode: Some(ListenerSetListenersTlsMode::Terminate),
-                certificate_refs: Some(vec![ListenerSetListenersTlsCertificateRefs { name: tls_secret.to_owned(), ..ListenerSetListenersTlsCertificateRefs::default() }]),
+                certificate_refs: Some(vec![ListenerSetListenersTlsCertificateRefs {
+                    name: tls_secret.to_owned(),
+                    ..ListenerSetListenersTlsCertificateRefs::default()
+                }]),
                 ..ListenerSetListenersTls::default()
             }),
             ..ListenerSetListeners::default()
         },
-        ListenerSetListeners { name: P2P_TCP_LISTENER.to_owned(), port: p2p_port.into(), protocol: "TCP".to_owned(), ..ListenerSetListeners::default() },
-        ListenerSetListeners { name: P2P_UDP_LISTENER.to_owned(), port: p2p_port.into(), protocol: "UDP".to_owned(), ..ListenerSetListeners::default() },
+        ListenerSetListeners {
+            name: P2P_TCP_LISTENER.to_owned(),
+            port: p2p_port.into(),
+            protocol: "TCP".to_owned(),
+            ..ListenerSetListeners::default()
+        },
+        ListenerSetListeners {
+            name: P2P_UDP_LISTENER.to_owned(),
+            port: p2p_port.into(),
+            protocol: "UDP".to_owned(),
+            ..ListenerSetListeners::default()
+        },
     ];
     listeners
 }
 
-fn build_listener_set(name: &str, namespace: &str, hostname: &str, target: &GatewayTarget, p2p_port: u16, labels: &BTreeMap<String, String>, owner_references: &Option<Vec<OwnerReference>>) -> ListenerSet {
+fn build_listener_set(
+    name: &str,
+    namespace: &str,
+    hostname: &str,
+    target: &GatewayTarget,
+    p2p_port: u16,
+    labels: &BTreeMap<String, String>,
+    owner_references: &Option<Vec<OwnerReference>>,
+) -> ListenerSet {
     let mut listener_set = ListenerSet::new(
         name,
         ListenerSetSpec {
@@ -230,7 +265,11 @@ fn build_certificate(name: &str, namespace: &str, hostname: &str, config: &Gatew
         CertificateSpec {
             secret_name: tls_secret_name(name),
             dns_names: vec![hostname.to_owned()],
-            issuer_ref: CertificateIssuerRef { name: config.certificate_issuer.name.clone(), kind: config.certificate_issuer.kind.clone(), group: "cert-manager.io".to_owned() },
+            issuer_ref: CertificateIssuerRef {
+                name: config.certificate_issuer.name.clone(),
+                kind: config.certificate_issuer.kind.clone(),
+                group: "cert-manager.io".to_owned(),
+            },
         },
     );
     certificate.metadata = metadata(&tls_secret_name(name), namespace, labels, owner_references);
@@ -247,9 +286,19 @@ fn build_http_route(name: &str, namespace: &str, hostname: &str, labels: &BTreeM
         name,
         HttpRouteSpec {
             hostnames: Some(vec![hostname.to_owned()]),
-            parent_refs: Some(vec![HttpRouteParentRefs { group: Some(group), kind: Some(kind), name: parent_name, section_name: Some(section_name), ..HttpRouteParentRefs::default() }]),
+            parent_refs: Some(vec![HttpRouteParentRefs {
+                group: Some(group),
+                kind: Some(kind),
+                name: parent_name,
+                section_name: Some(section_name),
+                ..HttpRouteParentRefs::default()
+            }]),
             rules: Some(vec![HttpRouteRules {
-                backend_refs: Some(vec![HttpRouteRulesBackendRefs { name: hoprd_service::api_service_name(name), port: Some(constants::API_PORT), ..HttpRouteRulesBackendRefs::default() }]),
+                backend_refs: Some(vec![HttpRouteRulesBackendRefs {
+                    name: hoprd_service::api_service_name(name),
+                    port: Some(constants::API_PORT),
+                    ..HttpRouteRulesBackendRefs::default()
+                }]),
                 ..HttpRouteRules::default()
             }]),
         },
@@ -264,8 +313,21 @@ fn build_tcp_route(name: &str, namespace: &str, listener: &str, port: u16, label
     let mut route = TcpRoute::new(
         &route_name,
         TcpRouteSpec {
-            parent_refs: Some(vec![TcpRouteParentRefs { group: Some(group), kind: Some(kind), name: parent_name, section_name: Some(section_name), ..TcpRouteParentRefs::default() }]),
-            rules: vec![TcpRouteRules { backend_refs: vec![TcpRouteRulesBackendRefs { name: hoprd_service::p2p_service_name(name), port: Some(port.into()), ..TcpRouteRulesBackendRefs::default() }], ..TcpRouteRules::default() }],
+            parent_refs: Some(vec![TcpRouteParentRefs {
+                group: Some(group),
+                kind: Some(kind),
+                name: parent_name,
+                section_name: Some(section_name),
+                ..TcpRouteParentRefs::default()
+            }]),
+            rules: vec![TcpRouteRules {
+                backend_refs: vec![TcpRouteRulesBackendRefs {
+                    name: hoprd_service::p2p_service_name(name),
+                    port: Some(port.into()),
+                    ..TcpRouteRulesBackendRefs::default()
+                }],
+                ..TcpRouteRules::default()
+            }],
         },
     );
     route.metadata = metadata(&route_name, namespace, labels, owner_references);
@@ -278,8 +340,21 @@ fn build_udp_route(name: &str, namespace: &str, listener: &str, port: u16, label
     let mut route = UdpRoute::new(
         &route_name,
         UdpRouteSpec {
-            parent_refs: Some(vec![UdpRouteParentRefs { group: Some(group), kind: Some(kind), name: parent_name, section_name: Some(section_name), ..UdpRouteParentRefs::default() }]),
-            rules: vec![UdpRouteRules { backend_refs: vec![UdpRouteRulesBackendRefs { name: hoprd_service::p2p_service_name(name), port: Some(port.into()), ..UdpRouteRulesBackendRefs::default() }], ..UdpRouteRules::default() }],
+            parent_refs: Some(vec![UdpRouteParentRefs {
+                group: Some(group),
+                kind: Some(kind),
+                name: parent_name,
+                section_name: Some(section_name),
+                ..UdpRouteParentRefs::default()
+            }]),
+            rules: vec![UdpRouteRules {
+                backend_refs: vec![UdpRouteRulesBackendRefs {
+                    name: hoprd_service::p2p_service_name(name),
+                    port: Some(port.into()),
+                    ..UdpRouteRulesBackendRefs::default()
+                }],
+                ..UdpRouteRules::default()
+            }],
         },
     );
     route.metadata = metadata(&route_name, namespace, labels, owner_references);
@@ -295,10 +370,17 @@ pub async fn create_networking(context_data: Arc<ContextData>, hoprd: &Hoprd) ->
     let dns_name = hoprd.spec.dns_name.clone().unwrap_or_else(|| config.dns_domain.clone());
     let hostname = node_hostname(&name, &namespace, &dns_name);
     let labels = labels_of(hoprd, &name);
-    let owner_references: Option<Vec<OwnerReference>> = Some(vec![hoprd.controller_owner_ref(&()).ok_or_else(|| Error::UserInputError("The Hoprd resource has no uid".to_owned()))?]);
+    let owner_references: Option<Vec<OwnerReference>> = Some(vec![hoprd
+        .controller_owner_ref(&())
+        .ok_or_else(|| Error::UserInputError("The Hoprd resource has no uid".to_owned()))?]);
 
     let certificate_api: Api<Certificate> = Api::namespaced(context_data.client.clone(), &namespace);
-    utils::apply(&certificate_api, &tls_secret_name(&name), &build_certificate(&name, &namespace, &hostname, config, &labels, &owner_references)).await?;
+    utils::apply(
+        &certificate_api,
+        &tls_secret_name(&name),
+        &build_certificate(&name, &namespace, &hostname, config, &labels, &owner_references),
+    )
+    .await?;
 
     let listener_set_api: Api<ListenerSet> = Api::namespaced(context_data.client.clone(), &namespace);
     let p2p_port = match listener_set_api.get_opt(&name).await? {
@@ -309,7 +391,10 @@ pub async fn create_networking(context_data: Arc<ContextData>, hoprd: &Hoprd) ->
 
     apply_routes(&context_data, &name, &namespace, &hostname, p2p_port, &labels, &owner_references).await?;
     let host = gateway_host(&context_data, &target).await?;
-    info!("Gateway resources of Hoprd node {name} created, exposed at {host}:{p2p_port} through Gateway {}/{}", target.namespace, target.name);
+    info!(
+        "Gateway resources of Hoprd node {name} created, exposed at {host}:{p2p_port} through Gateway {}/{}",
+        target.namespace, target.name
+    );
     Ok(NodeNetwork { host, p2p_port })
 }
 
@@ -328,8 +413,12 @@ async fn allocate_and_create(
     let config = &context_data.config.gateway;
     for attempt in 1..=ALLOCATION_MAX_ATTEMPTS {
         let used: BTreeSet<u16> = attached_listener_sets(context_data, target).await?.iter().filter_map(p2p_port_of).collect();
-        let p2p_port = find_free_port(&used, config.port_min, config.port_max)
-            .ok_or_else(|| Error::HoprdConfigError(format!("No free port in the range {}..={} of Gateway {}/{}", config.port_min, config.port_max, target.namespace, target.name)))?;
+        let p2p_port = find_free_port(&used, config.port_min, config.port_max).ok_or_else(|| {
+            Error::HoprdConfigError(format!(
+                "No free port in the range {}..={} of Gateway {}/{}",
+                config.port_min, config.port_max, target.namespace, target.name
+            ))
+        })?;
         let created = utils::apply(listener_set_api, &name, &build_listener_set(&name, &namespace, hostname, target, p2p_port, labels, owner_references)).await?;
         // Two nodes created at the same time can choose the same ports: the oldest ListenerSet keeps them
         // and the other one allocates again, which is the same precedence the Gateway uses to resolve conflicts
@@ -340,7 +429,9 @@ async fn allocate_and_create(
         debug!("Conflict allocating the port of {name} (attempt {attempt}/{ALLOCATION_MAX_ATTEMPTS}), retrying");
         utils::delete_and_wait(listener_set_api.clone(), &name).await?;
     }
-    Err(Error::HoprdConfigError(format!("Could not allocate the port of {name} after {ALLOCATION_MAX_ATTEMPTS} attempts due to concurrent allocations")))
+    Err(Error::HoprdConfigError(format!(
+        "Could not allocate the port of {name} after {ALLOCATION_MAX_ATTEMPTS} attempts due to concurrent allocations"
+    )))
 }
 
 async fn apply_routes(
@@ -435,12 +526,24 @@ mod tests {
 
     #[test]
     fn the_p2p_port_is_recovered_from_the_listener_set() {
-        let listener_set = ListenerSet::new("node", ListenerSetSpec { parent_ref: ListenerSetParentRef::default(), listeners: build_listeners("h", "s", 9100) });
+        let listener_set = ListenerSet::new(
+            "node",
+            ListenerSetSpec {
+                parent_ref: ListenerSetParentRef::default(),
+                listeners: build_listeners("h", "s", 9100),
+            },
+        );
         assert_eq!(p2p_port_of(&listener_set), Some(9100));
     }
 
     fn node_listener_set(name: &str, created: &str, p2p_port: u16) -> ListenerSet {
-        let mut listener_set = ListenerSet::new(name, ListenerSetSpec { parent_ref: ListenerSetParentRef::default(), listeners: build_listeners(&format!("{name}.ns.example.org"), "tls", p2p_port) });
+        let mut listener_set = ListenerSet::new(
+            name,
+            ListenerSetSpec {
+                parent_ref: ListenerSetParentRef::default(),
+                listeners: build_listeners(&format!("{name}.ns.example.org"), "tls", p2p_port),
+            },
+        );
         listener_set.metadata.namespace = Some("ns".to_owned());
         listener_set.metadata.creation_timestamp = Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(created.parse().expect("a valid timestamp")));
         listener_set

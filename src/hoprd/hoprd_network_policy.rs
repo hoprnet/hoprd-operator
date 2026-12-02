@@ -55,7 +55,11 @@ fn build_network_policy(name: &str, namespace: &str, identity_pool_name: &str, g
         })
     };
 
-    let mut gateway_ports = vec![NetworkPolicyPort { protocol: Some("TCP".to_owned()), port: Some(IntOrString::Int(constants::API_PORT)), end_port: None }];
+    let mut gateway_ports = vec![NetworkPolicyPort {
+        protocol: Some("TCP".to_owned()),
+        port: Some(IntOrString::Int(constants::API_PORT)),
+        end_port: None,
+    }];
     gateway_ports.extend(node_ports());
     let mut ingress = vec![NetworkPolicyIngressRule {
         from: Some(vec![NetworkPolicyPeer {
@@ -91,7 +95,10 @@ fn build_network_policy(name: &str, namespace: &str, identity_pool_name: &str, g
             ..ObjectMeta::default()
         },
         spec: Some(NetworkPolicySpec {
-            pod_selector: Some(LabelSelector { match_labels: Some(labels), ..LabelSelector::default() }),
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(labels),
+                ..LabelSelector::default()
+            }),
             policy_types: Some(vec!["Ingress".to_owned()]),
             ingress: Some(ingress),
             ..NetworkPolicySpec::default()
@@ -123,7 +130,10 @@ mod tests {
         let ingress = policy.spec.unwrap().ingress.unwrap();
         let from = ingress[0].from.as_ref().unwrap()[0].namespace_selector.as_ref().unwrap().match_labels.as_ref().unwrap();
         assert_eq!(from.get("kubernetes.io/metadata.name"), Some(&"hoprd-operator".to_owned()));
-        assert_eq!(rule_ports(&ingress[0]), vec![("TCP".to_owned(), constants::API_PORT), ("TCP".to_owned(), 9010), ("UDP".to_owned(), 9010)]);
+        assert_eq!(
+            rule_ports(&ingress[0]),
+            vec![("TCP".to_owned(), constants::API_PORT), ("TCP".to_owned(), 9010), ("UDP".to_owned(), 9010)]
+        );
     }
 
     #[test]
@@ -145,7 +155,10 @@ mod tests {
 
     #[test]
     fn the_policy_selects_the_pod_of_the_node_and_is_owned_by_the_hoprd() {
-        let owner = OwnerReference { name: "node-1".to_owned(), ..OwnerReference::default() };
+        let owner = OwnerReference {
+            name: "node-1".to_owned(),
+            ..OwnerReference::default()
+        };
         let policy = build_network_policy("node-1", "ns", "pool", "gw", "rotsee", 9010, Some(vec![owner]));
         let selector = policy.spec.unwrap().pod_selector.unwrap().match_labels.unwrap();
         assert_eq!(selector.get(constants::LABEL_KUBERNETES_INSTANCE), Some(&"node-1".to_owned()));

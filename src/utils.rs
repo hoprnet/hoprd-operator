@@ -1,17 +1,17 @@
 use crate::constants;
+use crate::context_data::ContextData;
 use crate::model::Error;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::api::{DeleteParams, Patch, PatchParams};
+use kube::runtime::controller::Action;
 use kube::runtime::{conditions, wait::await_condition};
 use kube::{Api, Resource, ResourceExt};
+use serde::Serialize;
+use serde_json::json;
 use std::collections::BTreeMap;
-use crate::context_data::ContextData;
-use kube::runtime::controller::Action;
 use std::fmt::{Debug, Display};
 use std::sync::Arc;
 use std::time::Duration;
-use serde::Serialize;
-use serde_json::json;
 use tracing::{error, info};
 
 /// Turns the absence of a value into `Error::MissingField` so callers can escalate it with `?` instead of unwrapping.
@@ -258,7 +258,10 @@ mod tests {
     fn resource_reference_only_contains_namespace_and_name() {
         let mut identity = crate::identity_hoprd::identity_hoprd_resource::IdentityHoprd::new(
             "identity-1",
-            crate::identity_hoprd::identity_hoprd_resource::IdentityHoprdSpec { identity_file: "SECRET-IDENTITY-FILE".to_owned(), ..Default::default() },
+            crate::identity_hoprd::identity_hoprd_resource::IdentityHoprdSpec {
+                identity_file: "SECRET-IDENTITY-FILE".to_owned(),
+                ..Default::default()
+            },
         );
         identity.metadata.namespace = Some("ns".to_owned());
         let reference = resource_reference(&identity);

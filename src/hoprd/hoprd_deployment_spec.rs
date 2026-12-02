@@ -4,16 +4,16 @@ use k8s_openapi::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tracing::trace;
 use std::collections::BTreeMap;
+use tracing::trace;
 
 use crate::{constants, model::Error};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 struct CustomKeyRef {
     key: String,
-    name: String
-}   
+    name: String,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 struct CustomValueFrom {
@@ -21,14 +21,12 @@ struct CustomValueFrom {
 }
 
 impl CustomValueFrom {
-
     pub fn to_env_var_source(&self) -> EnvVarSource {
         EnvVarSource {
             secret_key_ref: Some(SecretKeySelector {
                 key: self.secret_key_ref.key.to_owned(),
                 name: self.secret_key_ref.name.to_owned(),
                 ..SecretKeySelector::default()
-
             }),
             ..EnvVarSource::default()
         }
@@ -44,7 +42,11 @@ struct CustomEnvVar {
 
 impl CustomEnvVar {
     pub fn new_value(name: String, value: String) -> Self {
-        Self { name, value: Some(value), value_from: None }
+        Self {
+            name,
+            value: Some(value),
+            value_from: None,
+        }
     }
 
     pub fn to_env_var(&self) -> EnvVar {
@@ -144,9 +146,16 @@ impl HoprdDeploymentSpec {
         let custom_environment_variables: Vec<CustomEnvVar> = serde_yml::from_str(&custom_environment_variables_string)?;
 
         // Merge default and custom env vars, giving precedence to custom ones in case of name conflicts
-        let env_vars: Vec<EnvVar> = default_environment_variables.iter().filter(| &default_environment_variable| {
-            !custom_environment_variables.iter().any(|custom_environment_variable| custom_environment_variable.name == default_environment_variable.name)
-        }).chain(custom_environment_variables.iter()).map(|env| env.to_env_var()).collect();
+        let env_vars: Vec<EnvVar> = default_environment_variables
+            .iter()
+            .filter(|&default_environment_variable| {
+                !custom_environment_variables
+                    .iter()
+                    .any(|custom_environment_variable| custom_environment_variable.name == default_environment_variable.name)
+            })
+            .chain(custom_environment_variables.iter())
+            .map(|env| env.to_env_var())
+            .collect();
         Ok(env_vars)
     }
 

@@ -2,15 +2,25 @@ use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::batch::v1::CronJob;
 use k8s_openapi::NamespaceResourceScope;
 use serde_json::json;
-use tracing::{debug, error, warn};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::RwLock;
+use tracing::{debug, error, warn};
 
 use kube::{
-    Api, Client, Resource, ResourceExt, api::{ListParams, Patch, PatchParams}, runtime::events::{Recorder, Reporter}, runtime::reflector::{self, store::Writer, Store}
+    api::{ListParams, Patch, PatchParams},
+    runtime::events::{Recorder, Reporter},
+    runtime::reflector::{self, store::Writer, Store},
+    Api, Client, Resource, ResourceExt,
 };
 
-use crate::{ constants, identity_claim::identity_claim_resource::IdentityClaim, model::Error, events::ResourceEvent, hoprd::hoprd_resource::Hoprd, identity_hoprd::identity_hoprd_resource::IdentityHoprd, identity_pool::identity_pool_resource::{IdentityPool, IdentityPoolPhaseEnum},
+use crate::{
+    constants,
+    events::ResourceEvent,
+    hoprd::hoprd_resource::Hoprd,
+    identity_claim::identity_claim_resource::IdentityClaim,
+    identity_hoprd::identity_hoprd_resource::IdentityHoprd,
+    identity_pool::identity_pool_resource::{IdentityPool, IdentityPoolPhaseEnum},
+    model::Error,
     operator_config::OperatorConfig,
 };
 
@@ -58,14 +68,18 @@ impl ContextData {
 
     pub async fn sync_identity_pools(&self) -> Result<(), String> {
         let api_identity_pools: Api<IdentityPool> = Api::all(self.client.clone());
-        let identity_pools = api_identity_pools.list(&ListParams::default()).await
+        let identity_pools = api_identity_pools
+            .list(&ListParams::default())
+            .await
             .map_err(|e| {
                 error!("Could not fetch IdentityPools: {}", e);
                 "Could not fetch IdentityPools".to_string()
             })?
             .items;
         let api_identities: Api<IdentityHoprd> = Api::all(self.client.clone());
-        let identities = api_identities.list(&ListParams::default()).await
+        let identities = api_identities
+            .list(&ListParams::default())
+            .await
             .map_err(|e| {
                 error!("Could not fetch IdentityHoprd: {}", e);
                 "Could not fetch IdentityHoprd".to_string()
@@ -101,7 +115,7 @@ impl ContextData {
                         }
                         Err(error) => {
                             error!("Could not update status on {}/{}: {:?}", identity_pool_namespace, identity_pool_name, error);
-                        },
+                        }
                     }
                 }
             }
@@ -113,7 +127,9 @@ impl ContextData {
 
     pub async fn sync_identities(&self) -> Result<(), String> {
         let api_identities: Api<IdentityHoprd> = Api::all(self.client.clone());
-        let locked_identities = api_identities.list(&ListParams::default()).await
+        let locked_identities = api_identities
+            .list(&ListParams::default())
+            .await
             .map_err(|e| {
                 error!("Could not fetch IdentityHoprd: {}", e);
                 "Could not fetch IdentityHoprd".to_string()

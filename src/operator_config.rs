@@ -31,7 +31,9 @@ fn default_claim_max_lifetime_hours() -> u64 {
 
 impl Default for IdentityClaimConfig {
     fn default() -> Self {
-        Self { max_lifetime_hours: default_claim_max_lifetime_hours() }
+        Self {
+            max_lifetime_hours: default_claim_max_lifetime_hours(),
+        }
     }
 }
 
@@ -128,7 +130,10 @@ mod tests {
             loadbalancer_ip: "1.2.3.4".to_owned(),
             port_min,
             port_max,
-            certificate_issuer: CertificateIssuerConfig { name: "issuer".to_owned(), kind: "ClusterIssuer".to_owned() },
+            certificate_issuer: CertificateIssuerConfig {
+                name: "issuer".to_owned(),
+                kind: "ClusterIssuer".to_owned(),
+            },
         }
     }
 

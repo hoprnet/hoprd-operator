@@ -1,7 +1,7 @@
 use crate::events::IdentityPoolEventEnum;
-use crate::utils::{OptionExt, ResourceIdentity};
 use crate::identity_hoprd::identity_hoprd_resource::{IdentityHoprd, IdentityHoprdPhaseEnum, IdentityHoprdStatus};
 use crate::model::Error;
+use crate::utils::{OptionExt, ResourceIdentity};
 use crate::{constants, context_data::ContextData};
 use crate::{
     identity_pool::{identity_pool_cronjob_faucet, identity_pool_service_account},
@@ -328,15 +328,13 @@ impl IdentityPool {
                 }
             }
         }
-
     }
 
     async fn check_wallet(&self, client: Client) -> Result<bool, Error> {
         let api: Api<Secret> = Api::namespaced(client, &self.require_namespace()?);
         if let Some(wallet) = api.get_opt(&self.spec.secret_name).await? {
             if let Some(wallet_data) = wallet.data {
-                if wallet_data.contains_key(constants::IDENTITY_POOL_WALLET_DEPLOYER_PRIVATE_KEY_REF_KEY)
-                {
+                if wallet_data.contains_key(constants::IDENTITY_POOL_WALLET_DEPLOYER_PRIVATE_KEY_REF_KEY) {
                     Ok(true)
                 } else {
                     error!("IdentityPool {} has a secret {} with some missing data", self.name_any(), self.spec.secret_name);
@@ -377,7 +375,11 @@ mod tests {
     }
 
     fn identity_status(phase: IdentityHoprdPhaseEnum, hoprd_node_name: Option<&str>) -> IdentityHoprdStatus {
-        IdentityHoprdStatus { phase, observed_generation: 0, hoprd_node_name: hoprd_node_name.map(|name| name.to_owned()) }
+        IdentityHoprdStatus {
+            phase,
+            observed_generation: 0,
+            hoprd_node_name: hoprd_node_name.map(|name| name.to_owned()),
+        }
     }
 
     #[test]

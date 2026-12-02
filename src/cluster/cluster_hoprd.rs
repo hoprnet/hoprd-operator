@@ -1,11 +1,11 @@
 use crate::events::ClusterHoprdEventEnum;
-use crate::utils::{OptionExt, ResourceIdentity};
 use crate::hoprd::{
     hoprd_deployment_spec::HoprdDeploymentSpec,
     hoprd_gateway::HoprdGatewaySpec,
     hoprd_resource::{Hoprd, HoprdSpec},
 };
 use crate::model::Error;
+use crate::utils::{OptionExt, ResourceIdentity};
 use crate::{constants, context_data::ContextData};
 use crate::{resource_generics, utils};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
@@ -337,7 +337,11 @@ impl ClusterHoprd {
         if utils::delete_and_wait(api, &node_name).await? {
             info!("Node {} deleted from cluster {}", node_name, cluster_name.to_owned());
         } else {
-            warn!("Node {} not found in cluster {}, it might have already been deleted or cluster has incorrect 'current_nodes' value", node_name, cluster_name.to_owned());
+            warn!(
+                "Node {} not found in cluster {}, it might have already been deleted or cluster has incorrect 'current_nodes' value",
+                node_name,
+                cluster_name.to_owned()
+            );
         }
         Ok(())
     }
@@ -407,16 +411,19 @@ mod tests {
     use super::*;
 
     fn cluster() -> ClusterHoprd {
-        let mut cluster = ClusterHoprd::new("cluster", ClusterHoprdSpec {
-            identity_pool_name: "pool".to_owned(),
-            replicas: 2,
-            config: "cfg".to_owned(),
-            version: "1.0".to_owned(),
-            enabled: Some(true),
-            gateway: Some(HoprdGatewaySpec::default()),
-            deployment: None,
-            dns_name: Some("node.example.org".to_owned()),
-        });
+        let mut cluster = ClusterHoprd::new(
+            "cluster",
+            ClusterHoprdSpec {
+                identity_pool_name: "pool".to_owned(),
+                replicas: 2,
+                config: "cfg".to_owned(),
+                version: "1.0".to_owned(),
+                enabled: Some(true),
+                gateway: Some(HoprdGatewaySpec::default()),
+                deployment: None,
+                dns_name: Some("node.example.org".to_owned()),
+            },
+        );
         cluster.metadata.namespace = Some("ns".to_owned());
         cluster
     }

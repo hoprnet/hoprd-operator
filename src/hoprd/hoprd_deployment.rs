@@ -15,7 +15,7 @@ use crate::{
 use futures::StreamExt;
 use k8s_openapi::api::batch::v1::JobSpec;
 use k8s_openapi::api::core::v1::{
-    ConfigMapEnvSource, Container, ContainerPort, EmptyDirVolumeSource, EnvFromSource, EnvVar, PersistentVolumeClaimVolumeSource, PodSpec, PodTemplateSpec, SecretEnvSource, Volume, VolumeMount
+    ConfigMapEnvSource, Container, ContainerPort, EmptyDirVolumeSource, EnvFromSource, EnvVar, PersistentVolumeClaimVolumeSource, PodSpec, PodTemplateSpec, SecretEnvSource, Volume, VolumeMount,
 };
 use k8s_openapi::api::{
     apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy},
@@ -39,7 +39,9 @@ use tracing::{error, info};
 pub async fn create_deployment(context_data: Arc<ContextData>, hoprd: &Hoprd, identity_hoprd: &IdentityHoprd, hoprd_host: &str, p2p_port: u16) -> Result<Deployment, Error> {
     let namespace: String = hoprd.namespace().ok_or_else(|| Error::UserInputError("The Hoprd resource has no namespace".to_owned()))?;
     let name: String = hoprd.name_any();
-    let owner_references: Option<Vec<OwnerReference>> = Some(vec![hoprd.controller_owner_ref(&()).ok_or_else(|| Error::UserInputError("The Hoprd resource has no uid".to_owned()))?]);
+    let owner_references: Option<Vec<OwnerReference>> = Some(vec![hoprd
+        .controller_owner_ref(&())
+        .ok_or_else(|| Error::UserInputError("The Hoprd resource has no uid".to_owned()))?]);
     let identity_pool: IdentityPool = identity_hoprd.get_identity_pool(context_data.client.clone()).await?;
 
     let mut labels: BTreeMap<String, String> = utils::common_lables(identity_pool.name_any(), Some(name.to_owned()), Some("node".to_owned()));
@@ -152,20 +154,37 @@ pub async fn modify_deployment(
     let invalid_deployment = || Error::HoprdStatusError(format!("Deployment '{deployment_name}' in namespace '{namespace}' has an unexpected structure"));
     let pod_spec = deployment.spec.clone().and_then(|spec| spec.template.spec).ok_or_else(invalid_deployment)?;
     let hoprd_container = pod_spec.containers.iter().find(|&container| container.name == "hoprd").ok_or_else(invalid_deployment)?;
-    let hoprd_host_env_var = hoprd_container.env.as_ref().and_then(|env| env.iter().find(|&env_var| env_var.name.eq(&constants::HOPRD_HOST.to_owned()))).ok_or_else(invalid_deployment)?;
+    let hoprd_host_env_var = hoprd_container
+        .env
+        .as_ref()
+        .and_then(|env| env.iter().find(|&env_var| env_var.name.eq(&constants::HOPRD_HOST.to_owned())))
+        .ok_or_else(invalid_deployment)?;
     let hoprd_host_port = hoprd_host_env_var.value.as_ref().ok_or_else(invalid_deployment)?.to_owned();
     let (hoprd_host, p2p_port_string) = hoprd_host_port.split_once(':').ok_or_else(invalid_deployment)?;
     let p2p_port = p2p_port_string.parse::<u16>().map_err(|_| invalid_deployment())?;
     let identity_pool: IdentityPool = identity_hoprd.get_identity_pool(context_data.client.clone()).await?;
     // Use the selector labels so that user defined labels on the deployment metadata do not leak into the immutable selector
     let selector_labels = deployment.spec.clone().ok_or_else(invalid_deployment)?.selector.match_labels.unwrap_or(deployment.labels().to_owned());
-    let spec = build_deployment_spec(selector_labels.clone(), hoprd_spec, identity_pool, identity_hoprd, hoprd_host, p2p_port, context_data.config.otlp.as_ref()).await?;
+    let spec = build_deployment_spec(
+        selector_labels.clone(),
+        hoprd_spec,
+        identity_pool,
+        identity_hoprd,
+        hoprd_host,
+        p2p_port,
+        context_data.config.otlp.as_ref(),
+    )
+    .await?;
     let custom_labels = HoprdDeploymentSpec::get_labels(hoprd_spec.deployment.clone());
     let custom_annotations = HoprdDeploymentSpec::get_annotations(hoprd_spec.deployment.clone());
     let previous_labels = HoprdDeploymentSpec::get_labels(previous_deployment_spec.clone());
     let previous_annotations = HoprdDeploymentSpec::get_annotations(previous_deployment_spec);
     // User labels and annotations removed from the spec must be patched as null so the JSON merge patch clears them
-    let removed_labels: Vec<String> = previous_labels.keys().filter(|key| !custom_labels.contains_key(*key) && !selector_labels.contains_key(*key)).cloned().collect();
+    let removed_labels: Vec<String> = previous_labels
+        .keys()
+        .filter(|key| !custom_labels.contains_key(*key) && !selector_labels.contains_key(*key))
+        .cloned()
+        .collect();
     let removed_annotations: Vec<String> = previous_annotations.keys().filter(|key| !custom_annotations.contains_key(*key)).cloned().collect();
     let mut spec_value = serde_json::to_value(&spec)?;
     if let Some(template_metadata) = spec_value.pointer_mut("/template/metadata").and_then(|metadata| metadata.as_object_mut()) {
@@ -209,16 +228,14 @@ pub fn extra_containers(hoprd_deployment_spec: Option<HoprdDeploymentSpec>) -> R
     }
 }
 
-pub fn init_container(hoprd_spec: &HoprdSpec,
-    identity_pool: &IdentityPool,
-    identity_hoprd: &IdentityHoprd,) -> Container {
+pub fn init_container(hoprd_spec: &HoprdSpec, identity_pool: &IdentityPool, identity_hoprd: &IdentityHoprd) -> Container {
     let encoded_configuration = general_purpose::STANDARD.encode(&hoprd_spec.config);
     let volume_mounts: Option<Vec<VolumeMount>> = build_volume_mounts();
     let args = Some(vec![String::from(
         "set -x\n\
         set -e\n\
         echo $HOPRD_IDENTITY_FILE | base64 -d > /app/hoprd-identity/.hopr-id\n\
-        echo $HOPRD_CONFIGURATION | base64 -d > /app/hoprd-identity/config.yaml"
+        echo $HOPRD_CONFIGURATION | base64 -d > /app/hoprd-identity/config.yaml",
     )]);
     Container {
         name: "init".to_owned(),
@@ -235,15 +252,13 @@ pub fn init_container(hoprd_spec: &HoprdSpec,
                 ..EnvVar::default()
             },
         ]),
-        env_from: Some(vec![
-            EnvFromSource {
-                config_map_ref: Some(ConfigMapEnvSource {
-                    name: format!("{}-env-vars", identity_pool.name_any()),
-                    ..ConfigMapEnvSource::default()
-                }),
-                ..EnvFromSource::default()
-            }
-        ]),
+        env_from: Some(vec![EnvFromSource {
+            config_map_ref: Some(ConfigMapEnvSource {
+                name: format!("{}-env-vars", identity_pool.name_any()),
+                ..ConfigMapEnvSource::default()
+            }),
+            ..EnvFromSource::default()
+        }]),
         command: Some(vec!["sh".to_string(), "-c".to_string()]),
         args,
         volume_mounts,
@@ -252,13 +267,15 @@ pub fn init_container(hoprd_spec: &HoprdSpec,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn hoprd_container(hoprd_spec: &HoprdSpec,
+pub fn hoprd_container(
+    hoprd_spec: &HoprdSpec,
     identity_pool: &IdentityPool,
     identity_hoprd: &IdentityHoprd,
     hoprd_host: &str,
     p2p_port: u16,
     labels: &BTreeMap<String, String>,
-    otlp: Option<&OtlpConfig>) -> Result<Container, Error> {
+    otlp: Option<&OtlpConfig>,
+) -> Result<Container, Error> {
     let image = format!(
         "{}/{}:{}",
         constants::HOPR_DOCKER_REGISTRY.to_owned(),
@@ -293,7 +310,7 @@ pub fn hoprd_container(hoprd_spec: &HoprdSpec,
                     ..ConfigMapEnvSource::default()
                 }),
                 ..EnvFromSource::default()
-            }
+            },
         ]),
         liveness_probe,
         readiness_probe,
@@ -315,7 +332,12 @@ pub async fn delete_database(context_data: Arc<ContextData>, deployment_name: &s
     let api: Api<Deployment> = Api::namespaced(context_data.client.clone(), namespace);
     let deployment = api.get(deployment_name).await?;
     let invalid_deployment = || Error::HoprdStatusError(format!("Deployment '{deployment_name}' in namespace '{namespace}' has no hoprd-db volume"));
-    let volumes = deployment.spec.as_ref().and_then(|spec| spec.template.spec.as_ref()).and_then(|pod_spec| pod_spec.volumes.as_ref()).ok_or_else(invalid_deployment)?;
+    let volumes = deployment
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.template.spec.as_ref())
+        .and_then(|pod_spec| pod_spec.volumes.as_ref())
+        .ok_or_else(invalid_deployment)?;
     let volume: &Volume = volumes.iter().find(|&volume| volume.name.eq("hoprd-db")).ok_or_else(invalid_deployment)?;
     let pvc_name = volume.persistent_volume_claim.as_ref().ok_or_else(invalid_deployment)?.claim_name.clone();
     info!("Scaling down deployment {} in namespace {}", deployment_name, namespace);
@@ -460,9 +482,24 @@ async fn build_volumes(pvc_name: &String) -> Vec<Volume> {
 /// Build struct ContainerPort
 fn build_ports(p2p_port: i32) -> Vec<ContainerPort> {
     vec![
-        ContainerPort { container_port: constants::API_PORT, name: Some("api".to_owned()), protocol: Some("TCP".to_owned()), ..ContainerPort::default() },
-        ContainerPort { container_port: p2p_port, name: Some("p2p-tcp".to_owned()), protocol: Some("TCP".to_owned()), ..ContainerPort::default() },
-        ContainerPort { container_port: p2p_port, name: Some("p2p-udp".to_owned()), protocol: Some("UDP".to_owned()), ..ContainerPort::default() },
+        ContainerPort {
+            container_port: constants::API_PORT,
+            name: Some("api".to_owned()),
+            protocol: Some("TCP".to_owned()),
+            ..ContainerPort::default()
+        },
+        ContainerPort {
+            container_port: p2p_port,
+            name: Some("p2p-tcp".to_owned()),
+            protocol: Some("TCP".to_owned()),
+            ..ContainerPort::default()
+        },
+        ContainerPort {
+            container_port: p2p_port,
+            name: Some("p2p-udp".to_owned()),
+            protocol: Some("UDP".to_owned()),
+            ..ContainerPort::default()
+        },
     ]
 }
 
@@ -473,24 +510,24 @@ fn build_env_vars(identity_hoprd: &IdentityHoprd, hoprd_host: &String, hoprd_spe
     env_vars.extend_from_slice(&HoprdDeploymentSpec::get_environment_variables(hoprd_spec.deployment.to_owned())?);
 
     env_vars.push(EnvVar {
-            name: constants::HOPRD_HOST.to_owned(),
-            value: Some(hoprd_host.to_owned()),
-            ..EnvVar::default()
+        name: constants::HOPRD_HOST.to_owned(),
+        value: Some(hoprd_host.to_owned()),
+        ..EnvVar::default()
     });
     env_vars.push(EnvVar {
-            name: constants::OTEL_SERVICE_NAME.to_owned(),
-            value: Some(identity_hoprd.metadata.name.clone().unwrap_or_default()),
-            ..EnvVar::default()
+        name: constants::OTEL_SERVICE_NAME.to_owned(),
+        value: Some(identity_hoprd.metadata.name.clone().unwrap_or_default()),
+        ..EnvVar::default()
     });
     env_vars.push(EnvVar {
-            name: constants::HOPRD_SAFE_ADDRESS.to_owned(),
-            value: Some(identity_hoprd.spec.safe_address.to_owned()),
-            ..EnvVar::default()
+        name: constants::HOPRD_SAFE_ADDRESS.to_owned(),
+        value: Some(identity_hoprd.spec.safe_address.to_owned()),
+        ..EnvVar::default()
     });
     env_vars.push(EnvVar {
-            name: constants::HOPRD_MODULE_ADDRESS.to_owned(),
-            value: Some(identity_hoprd.spec.module_address.to_owned()),
-            ..EnvVar::default()
+        name: constants::HOPRD_MODULE_ADDRESS.to_owned(),
+        value: Some(identity_hoprd.spec.module_address.to_owned()),
+        ..EnvVar::default()
     });
     env_vars.push(EnvVar {
         name: constants::HOPRD_API.to_owned(),
@@ -511,7 +548,11 @@ fn otlp_env_vars(otlp: Option<&OtlpConfig>, labels: &BTreeMap<String, String>) -
     let Some(otlp) = otlp.filter(|otlp| !otlp.endpoint.trim().is_empty()) else {
         return vec![];
     };
-    let env_var = |name: &str, value: String| EnvVar { name: name.to_owned(), value: Some(value), ..EnvVar::default() };
+    let env_var = |name: &str, value: String| EnvVar {
+        name: name.to_owned(),
+        value: Some(value),
+        ..EnvVar::default()
+    };
     let mut env_vars = vec![env_var(constants::HOPRD_OTLP_ENDPOINT, otlp.endpoint.trim().to_owned())];
     if let Some(signals) = otlp.signals.as_ref().filter(|signals| !signals.trim().is_empty()) {
         env_vars.push(env_var(constants::HOPRD_OTEL_SIGNALS, signals.trim().to_owned()));
@@ -572,13 +613,21 @@ mod tests {
     #[test]
     fn no_otlp_variables_without_an_endpoint() {
         assert!(otlp_env_vars(None, &node_labels()).is_empty());
-        let empty = OtlpConfig { endpoint: "  ".to_owned(), signals: Some("traces".to_owned()), metric_export_interval: None };
+        let empty = OtlpConfig {
+            endpoint: "  ".to_owned(),
+            signals: Some("traces".to_owned()),
+            metric_export_interval: None,
+        };
         assert!(otlp_env_vars(Some(&empty), &node_labels()).is_empty());
     }
 
     #[test]
     fn otlp_variables_carry_the_endpoint_and_the_node_labels() {
-        let otlp = OtlpConfig { endpoint: "http://collector:4318".to_owned(), signals: Some("metrics".to_owned()), metric_export_interval: Some("15000,hopr_session=1000".to_owned()) };
+        let otlp = OtlpConfig {
+            endpoint: "http://collector:4318".to_owned(),
+            signals: Some("metrics".to_owned()),
+            metric_export_interval: Some("15000,hopr_session=1000".to_owned()),
+        };
         let env = otlp_env_vars(Some(&otlp), &node_labels());
         assert_eq!(env_value(&env, "HOPRD_OTLP_ENDPOINT").as_deref(), Some("http://collector:4318"));
         assert_eq!(env_value(&env, "HOPRD_OTEL_SIGNALS").as_deref(), Some("metrics"));
@@ -591,7 +640,11 @@ mod tests {
 
     #[test]
     fn optional_otlp_settings_and_labels_are_skipped_when_missing() {
-        let otlp = OtlpConfig { endpoint: "collector:4317".to_owned(), signals: None, metric_export_interval: None };
+        let otlp = OtlpConfig {
+            endpoint: "collector:4317".to_owned(),
+            signals: None,
+            metric_export_interval: None,
+        };
         let mut labels = node_labels();
         labels.remove(constants::LABEL_NODE_CLUSTER);
         let env = otlp_env_vars(Some(&otlp), &labels);
@@ -605,8 +658,20 @@ mod tests {
         let identity_pool = IdentityPool::new("pool", IdentityPoolSpec::default());
         let identity = IdentityHoprd::new("identity", IdentityHoprdSpec::default());
         let container = hoprd_container(&HoprdSpec::default(), &identity_pool, &identity, "1.2.3.4", 9000, &node_labels(), None).expect("container builds");
-        let ports: Vec<(String, i32, String)> = container.ports.unwrap_or_default().into_iter().map(|port| (port.name.unwrap_or_default(), port.container_port, port.protocol.unwrap_or_default())).collect();
-        assert_eq!(ports, vec![("api".to_owned(), constants::API_PORT, "TCP".to_owned()), ("p2p-tcp".to_owned(), 9000, "TCP".to_owned()), ("p2p-udp".to_owned(), 9000, "UDP".to_owned())]);
+        let ports: Vec<(String, i32, String)> = container
+            .ports
+            .unwrap_or_default()
+            .into_iter()
+            .map(|port| (port.name.unwrap_or_default(), port.container_port, port.protocol.unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            ports,
+            vec![
+                ("api".to_owned(), constants::API_PORT, "TCP".to_owned()),
+                ("p2p-tcp".to_owned(), 9000, "TCP".to_owned()),
+                ("p2p-udp".to_owned(), 9000, "UDP".to_owned())
+            ]
+        );
         let env = container.env.unwrap_or_default();
         assert!(env_value(&env, "HOPRD_SESSION_PORT_RANGE").is_none());
         assert_eq!(env_value(&env, "HOPRD_HOST").as_deref(), Some("1.2.3.4:9000"));

@@ -79,7 +79,10 @@ mod tests {
                 deletion_timestamp: deleting.then(|| k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(k8s_openapi::jiff::Timestamp::now())),
                 ..ObjectMeta::default()
             },
-            status: Some(IdentityClaimStatus { phase, ..IdentityClaimStatus::default() }),
+            status: Some(IdentityClaimStatus {
+                phase,
+                ..IdentityClaimStatus::default()
+            }),
             ..IdentityClaim::default()
         }
     }

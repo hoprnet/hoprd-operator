@@ -1,18 +1,18 @@
+use crate::operator_config::WebhookConfig;
 use anyhow::Error;
-use axum::{Json, Router, response::IntoResponse, routing::post};
-use axum_server::{tls_rustls::{RustlsConfig, bind_rustls}};
-use rustls::{ServerConfig, pki_types::PrivateKeyDer};
+use axum::{response::IntoResponse, routing::post, Json, Router};
+use axum_server::tls_rustls::{bind_rustls, RustlsConfig};
+use rustls::crypto::ring::default_provider;
+use rustls::{pki_types::PrivateKeyDer, ServerConfig};
 use rustls_pemfile::{certs, pkcs8_private_keys};
-use std::{env, io::BufReader, net::SocketAddr};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use rustls::crypto::ring::default_provider;
-use tracing::{trace, error, info, warn};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value};
+use std::{env, io::BufReader, net::SocketAddr};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, Duration};
-use crate::operator_config::WebhookConfig;
+use tracing::{error, info, trace, warn};
 
 #[derive(Deserialize, Serialize, Debug)]
 struct ConversionRequest {
@@ -50,7 +50,7 @@ struct StatusResult {
 }
 
 async fn wait_for_webhook_ready() -> Result<(), String> {
-    let addr = "127.0.0.1:8443";  // use localhost, not 0.0.0.0
+    let addr = "127.0.0.1:8443"; // use localhost, not 0.0.0.0
     info!("Waiting for webhook to be ready");
     for _ in 0..50 {
         if TcpStream::connect(addr).await.is_ok() {
@@ -68,39 +68,31 @@ fn load_rustls_config(cert_path: &str, key_path: &str) -> Result<ServerConfig, E
     let _ = default_provider().install_default();
 
     // Load certificate chain
-    let dir = env::current_dir()?
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("Invalid UTF-8 in current directory path"))?
-        .to_owned();
+    let dir = env::current_dir()?.to_str().ok_or_else(|| anyhow::anyhow!("Invalid UTF-8 in current directory path"))?.to_owned();
     let cert_path = format!("{}/{}", dir.clone(), cert_path);
     let cert_file = std::fs::File::open(&cert_path).map_err(|e| anyhow::anyhow!("Could not open cert file {}: {}", cert_path, e))?;
     let mut cert_reader = BufReader::new(cert_file);
-    let cert_chain = certs(&mut cert_reader)
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter().collect::<Vec<_>>();
+    let cert_chain = certs(&mut cert_reader).collect::<Result<Vec<_>, _>>()?.into_iter().collect::<Vec<_>>();
 
     // Load private key
     let key_path = format!("{}/{}", dir.clone(), key_path);
     let key_file = std::fs::File::open(&key_path).map_err(|e| anyhow::anyhow!("Could not open key file {}: {}", key_path, e))?;
     let mut key_reader = BufReader::new(key_file);
-    let mut keys_raw = pkcs8_private_keys(&mut key_reader)
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut keys_raw = pkcs8_private_keys(&mut key_reader).collect::<Result<Vec<_>, _>>()?;
     if keys_raw.is_empty() {
         return Err(anyhow::anyhow!("No private keys found in {}", key_path));
     }
     let key = PrivateKeyDer::Pkcs8(keys_raw.remove(0));
 
     // Build server config (no client auth)
-    let mut cfg = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(cert_chain, key)?;
+    let mut cfg = ServerConfig::builder().with_no_client_auth().with_single_cert(cert_chain, key)?;
 
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
 
     Ok(cfg)
 }
 
-pub async fn run_webhook_server(webhook_config:WebhookConfig) -> Result<(), Error> {
+pub async fn run_webhook_server(webhook_config: WebhookConfig) -> Result<(), Error> {
     // Define Axum app with routes
     let app = Router::new().route("/convert", post(convert));
     let addr = SocketAddr::from(([0, 0, 0, 0], 8443));
@@ -109,18 +101,14 @@ pub async fn run_webhook_server(webhook_config:WebhookConfig) -> Result<(), Erro
     let server_config: ServerConfig = load_rustls_config(webhook_config.crt_file.as_str(), webhook_config.key_file.as_str())?;
     let tls_config = RustlsConfig::from_config(server_config.into());
     // Spawn the server in a background task
-    let server_handle = tokio::spawn(async move {
-        bind_rustls(addr, tls_config)
-            .serve(app.into_make_service())
-            .await
-    });
+    let server_handle = tokio::spawn(async move { bind_rustls(addr, tls_config).serve(app.into_make_service()).await });
 
     // Wait for the server to be ready
     match wait_for_webhook_ready().await {
         Ok(_) => info!("Webhook server is ready and listening on {}", addr),
         Err(e) => error!("Failed to start webhook server: {}", e),
     }
-    
+
     // Wait for the server to complete (or error)
     match server_handle.await {
         Ok(Ok(())) => info!("Webhook server stopped gracefully"),
@@ -131,10 +119,7 @@ pub async fn run_webhook_server(webhook_config:WebhookConfig) -> Result<(), Erro
 }
 
 async fn add_observed_generation(resource: &mut Value) -> Result<(), String> {
-    let observed_generation = resource.get("metadata")
-        .and_then(|m| m.get("generation"))
-        .cloned()
-        .unwrap_or(Value::Number(0.into()));
+    let observed_generation = resource.get("metadata").and_then(|m| m.get("generation")).cloned().unwrap_or(Value::Number(0.into()));
     trace!("Setting observedGeneration to {:?}", observed_generation);
     let status = resource.get_mut("status").ok_or("Missing 'status' field in v3 object")?;
     let status_obj = status.as_object_mut().ok_or("Status is not a JSON object")?;
@@ -144,7 +129,6 @@ async fn add_observed_generation(resource: &mut Value) -> Result<(), String> {
     trace!("Updated status object after insert: {:?}", status_obj);
     Ok(())
 }
-
 
 async fn add_status_checksum(resource: &mut Value) -> Result<(), String> {
     // Clone the spec value before mutably borrowing resource
@@ -188,14 +172,9 @@ async fn add_status_checksum(resource: &mut Value) -> Result<(), String> {
 async fn convert_cluster_hoprd_v2_to_v3(resource: &mut Value) -> Result<(), String> {
     trace!("Convert clusterHoprd: v1alpha2 -> v1alpha3");
 
-    let spec = resource
-        .get_mut("spec")
-        .ok_or("Missing 'spec' field in ClusterHoprd v3 object")?;
+    let spec = resource.get_mut("spec").ok_or("Missing 'spec' field in ClusterHoprd v3 object")?;
 
-    let spec_obj = spec
-        .as_object_mut()
-        .ok_or("Spec is not a JSON object")?;
-
+    let spec_obj = spec.as_object_mut().ok_or("Spec is not a JSON object")?;
 
     // Move spec.portsAllocation to spec.service.portsAllocation
     // First, remove portsAllocation from spec_obj to avoid double mutable borrow
@@ -217,19 +196,14 @@ async fn convert_cluster_hoprd_v2_to_v3(resource: &mut Value) -> Result<(), Stri
     add_observed_generation(resource).await?;
 
     Ok(())
-
 }
 
 async fn convert_cluster_hoprd_v3_to_v2(resource: &mut Value) -> Result<(), String> {
     trace!("Convert clusterHoprd: v1alpha3 -> v1alpha2");
 
-    let spec = resource
-        .get_mut("spec")
-        .ok_or("Missing 'spec' field in ClusterHoprd v3 object")?;
+    let spec = resource.get_mut("spec").ok_or("Missing 'spec' field in ClusterHoprd v3 object")?;
 
-    let spec_obj = spec
-        .as_object_mut()
-        .ok_or("Spec is not a JSON object")?;
+    let spec_obj = spec.as_object_mut().ok_or("Spec is not a JSON object")?;
 
     // Move spec.service.portsAllocation to spec.portsAllocation
     if let Some(service) = spec_obj.get_mut("service").and_then(|p| p.as_object_mut()) {
@@ -250,18 +224,13 @@ async fn convert_cluster_hoprd_v3_to_v2(resource: &mut Value) -> Result<(), Stri
     add_status_checksum(resource).await?;
 
     Ok(())
-
 }
 
 async fn convert_hoprd_v2_to_v3(resource: &mut Value) -> Result<(), String> {
     trace!("Convert hoprd: v1alpha2 -> v1alpha3");
 
-    let spec = resource
-        .get_mut("spec")
-        .ok_or("Missing 'spec' field in Hoprd v3 object")?;
-    let spec_obj = spec
-        .as_object_mut()
-        .ok_or("Spec is not a JSON object")?;
+    let spec = resource.get_mut("spec").ok_or("Missing 'spec' field in Hoprd v3 object")?;
+    let spec_obj = spec.as_object_mut().ok_or("Spec is not a JSON object")?;
 
     // Move spec.portsAllocation to spec.service.portsAllocation
     // First, remove portsAllocation from spec_obj to avoid double mutable borrow
@@ -280,19 +249,13 @@ async fn convert_hoprd_v2_to_v3(resource: &mut Value) -> Result<(), String> {
     add_observed_generation(resource).await?;
 
     Ok(())
-
-
 }
 
 async fn convert_hoprd_v3_to_v2(resource: &mut Value) -> Result<(), String> {
     trace!("Convert hoprd: v1alpha3 -> v1alpha2");
 
-    let spec = resource
-        .get_mut("spec")
-        .ok_or("Missing 'spec' field in Hoprd v3 object")?;
-    let spec_obj = spec
-        .as_object_mut()
-        .ok_or("Spec is not a JSON object")?;
+    let spec = resource.get_mut("spec").ok_or("Missing 'spec' field in Hoprd v3 object")?;
+    let spec_obj = spec.as_object_mut().ok_or("Spec is not a JSON object")?;
 
     // Move spec.service.portsAllocation to spec.portsAllocation
     if let Some(service) = spec_obj.get_mut("service").and_then(|p| p.as_object_mut()) {
@@ -315,12 +278,8 @@ async fn convert_hoprd_v3_to_v2(resource: &mut Value) -> Result<(), String> {
 async fn convert_identity_hoprd_v2_to_v3(resource: &mut Value) -> Result<(), String> {
     trace!("Convert identityHoprd: v1alpha2 -> v1alpha3");
 
-    let spec = resource
-        .get_mut("spec")
-        .ok_or("Missing 'spec' field in IdentityHoprd v3 object")?;
-    let spec_obj = spec
-        .as_object_mut()
-        .ok_or("Spec is not a JSON object")?;
+    let spec = resource.get_mut("spec").ok_or("Missing 'spec' field in IdentityHoprd v3 object")?;
+    let spec_obj = spec.as_object_mut().ok_or("Spec is not a JSON object")?;
 
     // Rename spec.nativeAddress to spec.nodeAddress
     if let Some(native_address) = spec_obj.remove("nativeAddress") {
@@ -338,18 +297,13 @@ async fn convert_identity_hoprd_v2_to_v3(resource: &mut Value) -> Result<(), Str
     add_observed_generation(resource).await?;
 
     Ok(())
-
 }
 
 async fn convert_identity_hoprd_v3_to_v2(resource: &mut Value) -> Result<(), String> {
     trace!("Convert identityHoprd: v1alpha3 -> v1alpha2");
 
-    let spec = resource
-        .get_mut("spec")
-        .ok_or("Missing 'spec' field in IdentityHoprd v3 object")?;
-    let spec_obj = spec
-        .as_object_mut()
-        .ok_or("Spec is not a JSON object")?;
+    let spec = resource.get_mut("spec").ok_or("Missing 'spec' field in IdentityHoprd v3 object")?;
+    let spec_obj = spec.as_object_mut().ok_or("Spec is not a JSON object")?;
 
     // Rename spec.nodeAddress to spec.nativeAddress
     if let Some(native_address) = spec_obj.remove("nodeAddress") {
@@ -365,7 +319,6 @@ async fn convert_identity_hoprd_v3_to_v2(resource: &mut Value) -> Result<(), Str
     add_status_checksum(resource).await?;
 
     Ok(())
-
 }
 
 async fn convert_identity_pool_v2_to_v3(resource: &mut Value) -> Result<(), String> {
@@ -391,9 +344,7 @@ async fn convert_v2_to_v3(resource: &mut Value) -> Result<(), String> {
         "Hoprd" => convert_hoprd_v2_to_v3(resource).await,
         "IdentityHoprd" => convert_identity_hoprd_v2_to_v3(resource).await,
         "IdentityPool" => convert_identity_pool_v2_to_v3(resource).await,
-        _ => {
-            Err(format!("Unsupported kind for conversion from v2 to v3: {}", kind))
-        }
+        _ => Err(format!("Unsupported kind for conversion from v2 to v3: {}", kind)),
     }
 }
 
@@ -404,9 +355,7 @@ async fn convert_v3_to_v2(resource: &mut Value) -> Result<(), String> {
         "Hoprd" => convert_hoprd_v3_to_v2(resource).await,
         "IdentityHoprd" => convert_identity_hoprd_v3_to_v2(resource).await,
         "IdentityPool" => convert_identity_pool_v3_to_v2(resource).await,
-        _ => {
-            Err(format!("Unsupported kind for conversion from v3 to v2: {}", kind))
-        }
+        _ => Err(format!("Unsupported kind for conversion from v3 to v2: {}", kind)),
     }
 }
 
@@ -416,9 +365,17 @@ const GATEWAY_ANNOTATION: &str = "hoprds.hoprnet.org/gateway";
 /// (the same number for TCP and UDP), so `service.type` and `portsAllocation` disappear.
 async fn convert_hoprd_v3_to_v4(resource: &mut Value) -> Result<(), String> {
     trace!("Convert hoprd: v1alpha3 -> v1alpha4");
-    resource.get_mut("spec").ok_or("Missing 'spec' field in Hoprd object")?.as_object_mut().ok_or("Spec is not a JSON object")?.remove("service");
+    resource
+        .get_mut("spec")
+        .ok_or("Missing 'spec' field in Hoprd object")?
+        .as_object_mut()
+        .ok_or("Spec is not a JSON object")?
+        .remove("service");
     // Restore the gateway that was kept while the resource was viewed as v1alpha3
-    let gateway = resource.pointer_mut("/metadata/annotations").and_then(|annotations| annotations.as_object_mut()).and_then(|annotations| annotations.remove(GATEWAY_ANNOTATION));
+    let gateway = resource
+        .pointer_mut("/metadata/annotations")
+        .and_then(|annotations| annotations.as_object_mut())
+        .and_then(|annotations| annotations.remove(GATEWAY_ANNOTATION));
     if let Some(gateway) = gateway.and_then(|gateway| gateway.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok())) {
         if let Some(spec_obj) = resource.get_mut("spec").and_then(|spec| spec.as_object_mut()) {
             spec_obj.insert("gateway".to_string(), gateway);
@@ -430,14 +387,21 @@ async fn convert_hoprd_v3_to_v4(resource: &mut Value) -> Result<(), String> {
 async fn convert_hoprd_v4_to_v3(resource: &mut Value) -> Result<(), String> {
     trace!("Convert hoprd: v1alpha4 -> v1alpha3");
     let gateway = {
-        let spec_obj = resource.get_mut("spec").ok_or("Missing 'spec' field in Hoprd object")?.as_object_mut().ok_or("Spec is not a JSON object")?;
+        let spec_obj = resource
+            .get_mut("spec")
+            .ok_or("Missing 'spec' field in Hoprd object")?
+            .as_object_mut()
+            .ok_or("Spec is not a JSON object")?;
         // A node only has its p2p port
         spec_obj.insert("service".to_string(), serde_json::json!({ "type": "ClusterIP", "portsAllocation": 1 }));
         spec_obj.remove("gateway")
     };
     // Keep the gateway in an annotation, so converting back to v1alpha4 does not lose it
     if let Some(gateway) = gateway {
-        let metadata = resource.get_mut("metadata").and_then(|metadata| metadata.as_object_mut()).ok_or("Missing 'metadata' field in Hoprd object")?;
+        let metadata = resource
+            .get_mut("metadata")
+            .and_then(|metadata| metadata.as_object_mut())
+            .ok_or("Missing 'metadata' field in Hoprd object")?;
         let annotations = metadata.entry("annotations".to_string()).or_insert_with(|| serde_json::json!({}));
         if let Some(annotations) = annotations.as_object_mut() {
             annotations.insert(GATEWAY_ANNOTATION.to_string(), Value::String(gateway.to_string()));
@@ -680,6 +644,9 @@ mod tests {
         assert!(convert_v2_to_v3(&mut json!({ "kind": "Hoprd" })).await.is_err(), "missing spec");
         assert!(convert_v2_to_v3(&mut json!({ "kind": "Hoprd", "spec": {} })).await.is_err(), "missing status");
         assert!(convert_v2_to_v3(&mut json!({ "kind": "Hoprd", "spec": 1, "status": {} })).await.is_err(), "spec is not an object");
-        assert!(convert_v3_to_v2(&mut json!({ "kind": "IdentityPool", "spec": {}, "status": 1 })).await.is_err(), "status is not an object");
+        assert!(
+            convert_v3_to_v2(&mut json!({ "kind": "IdentityPool", "spec": {}, "status": 1 })).await.is_err(),
+            "status is not an object"
+        );
     }
 }
