@@ -9,6 +9,10 @@ metadata:
     {{- with .Values.hoprdOperator.extraLabels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+  {{- with (include "hoprd-operator.keelAnnotations" . | trim) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
 spec:
   replicas: 1
   strategy:
