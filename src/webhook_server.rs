@@ -118,11 +118,21 @@ pub async fn run_webhook_server(webhook_config: WebhookConfig) -> Result<(), Err
     Ok(())
 }
 
+/// Returns the `status` of the resource, creating an empty one when it is absent (or null).
+/// A resource that has just been created has no status yet, and that must not make its conversion fail.
+fn status_object(resource: &mut Value) -> Result<&mut serde_json::Map<String, Value>, String> {
+    let resource_obj = resource.as_object_mut().ok_or("Resource is not a JSON object")?;
+    let status = resource_obj.entry("status").or_insert_with(|| Value::Object(Default::default()));
+    if status.is_null() {
+        *status = Value::Object(Default::default());
+    }
+    status.as_object_mut().ok_or_else(|| "Status is not a JSON object".to_owned())
+}
+
 async fn add_observed_generation(resource: &mut Value) -> Result<(), String> {
     let observed_generation = resource.get("metadata").and_then(|m| m.get("generation")).cloned().unwrap_or(Value::Number(0.into()));
     trace!("Setting observedGeneration to {:?}", observed_generation);
-    let status = resource.get_mut("status").ok_or("Missing 'status' field in v3 object")?;
-    let status_obj = status.as_object_mut().ok_or("Status is not a JSON object")?;
+    let status_obj = status_object(resource)?;
     trace!("Current status object before update: {:?}", status_obj);
     status_obj.insert("observedGeneration".to_owned(), observed_generation);
     status_obj.remove("checksum");
@@ -133,8 +143,7 @@ async fn add_observed_generation(resource: &mut Value) -> Result<(), String> {
 async fn add_status_checksum(resource: &mut Value) -> Result<(), String> {
     // Clone the spec value before mutably borrowing resource
     let spec = resource.get("spec").cloned().ok_or("Missing 'spec' field in object")?;
-    let status = resource.get_mut("status").ok_or("Missing 'status' field in object")?;
-    let status_obj = status.as_object_mut().ok_or("Status is not a JSON object")?;
+    let status_obj = status_object(resource)?;
 
     let mut hasher: DefaultHasher = DefaultHasher::new();
     spec.hash(&mut hasher);
@@ -637,12 +646,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resources_without_status_are_converted_with_a_new_status() {
+        // A resource that has just been created, or one that is read before the operator sets its status, has no status
+        for status in [None, Some(Value::Null)] {
+            let mut v2_pool = json!({ "kind": "IdentityPool", "spec": { "network": "rotsee" }, "metadata": { "generation": 2 } });
+            let mut v3_pool = json!({ "kind": "IdentityPool", "spec": { "network": "rotsee" } });
+            if let Some(status) = status {
+                v2_pool["status"] = status.clone();
+                v3_pool["status"] = status;
+            }
+            convert_v2_to_v3(&mut v2_pool).await.expect("v2 to v3 succeeds without status");
+            assert_eq!(v2_pool["status"]["observedGeneration"], json!(2));
+            convert_v3_to_v2(&mut v3_pool).await.expect("v3 to v2 succeeds without status");
+            assert!(v3_pool["status"]["checksum"].is_string());
+        }
+        let mut hoprd = json!({ "kind": "Hoprd", "spec": { "service": {} } });
+        convert_v2_to_v3(&mut hoprd).await.expect("a Hoprd without status is converted");
+        assert_eq!(hoprd["status"]["observedGeneration"], json!(0));
+    }
+
+    #[tokio::test]
     async fn malformed_resources_are_errors_not_panics() {
         assert!(convert_v2_to_v3(&mut json!({})).await.is_err());
         assert!(convert_v2_to_v3(&mut json!({ "kind": "Unknown" })).await.is_err());
         assert!(convert_v3_to_v2(&mut json!({ "kind": "Unknown" })).await.is_err());
         assert!(convert_v2_to_v3(&mut json!({ "kind": "Hoprd" })).await.is_err(), "missing spec");
-        assert!(convert_v2_to_v3(&mut json!({ "kind": "Hoprd", "spec": {} })).await.is_err(), "missing status");
         assert!(convert_v2_to_v3(&mut json!({ "kind": "Hoprd", "spec": 1, "status": {} })).await.is_err(), "spec is not an object");
         assert!(
             convert_v3_to_v2(&mut json!({ "kind": "IdentityPool", "spec": {}, "status": 1 })).await.is_err(),
