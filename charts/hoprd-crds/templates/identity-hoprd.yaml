@@ -38,7 +38,7 @@ spec:
         jsonPath: .spec.identityPoolName
         name: Pool
         type: string
-      - description: Hoprd Name
+      - description: Hoprd node, or claim/<name> when an IdentityClaim holds the identity
         jsonPath: .status.hoprdNodeName
         name: HoprdNode
         type: string
@@ -83,7 +83,7 @@ spec:
               nullable: true
               properties:
                 hoprdNodeName:
-                  description: Name of the HoprdNode
+                  description: Name of the Hoprd node, or claim/<name> when an IdentityClaim holds the identity
                   type: string
                 observedGeneration:
                   description: The current applied metadata.generation specification
@@ -116,7 +116,7 @@ spec:
         jsonPath: .spec.identityPoolName
         name: Pool
         type: string
-      - description: Hoprd Name
+      - description: Hoprd node, or claim/<name> when an IdentityClaim holds the identity
         jsonPath: .status.hoprdNodeName
         name: HoprdNode
         type: string
@@ -168,7 +168,7 @@ spec:
                   description: Checksum of the last applied change
                   type: string
                 hoprdNodeName:
-                  description: Name of the HoprdNode
+                  description: Name of the Hoprd node, or claim/<name> when an IdentityClaim holds the identity
                   type: string
                 phase:
                   description: Phase of the last applied change

@@ -164,7 +164,7 @@ impl ContextData {
             .map(|claim| format!("{}-{}{}", claim.namespace().unwrap_or_default(), constants::IDENTITY_CLAIM_HOLDER_PREFIX, claim.name_any()))
             .collect();
         let all_holders: Vec<String> = hoprd_holders.into_iter().chain(claim_holders).collect();
-        // Unlock identities that no longer have a corresponding hoprd
+        // Unlock identities whose holder, a Hoprd node or an IdentityClaim, no longer exists
         for identity_hoprd in locked_identities {
             let Some(hoprd_node_name) = identity_hoprd.status.as_ref().and_then(|status| status.hoprd_node_name.as_ref()) else {
                 continue;
