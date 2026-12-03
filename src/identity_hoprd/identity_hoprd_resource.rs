@@ -1,7 +1,7 @@
 use crate::events::{IdentityHoprdEventEnum, IdentityPoolEventEnum};
-use crate::utils::{OptionExt, ResourceIdentity};
 use crate::identity_pool::identity_pool_resource::{IdentityPool, IdentityPoolPhaseEnum, IdentityPoolStatus};
 use crate::model::Error;
+use crate::utils::{OptionExt, ResourceIdentity};
 use crate::{constants, context_data::ContextData};
 use crate::{identity_hoprd::identity_hoprd_persistence, resource_generics};
 use k8s_openapi::api::core::v1::PersistentVolumeClaim;
@@ -132,13 +132,11 @@ impl IdentityHoprd {
         // - ModuleAddress is correct
 
         // Update pool to decrease identities
-        let updated = context_data.update_pool_status(&self.require_namespace()?, &identity_pool_name, IdentityPoolPhaseEnum::IdentityCreated).await?;
+        let updated = context_data
+            .update_pool_status(&self.require_namespace()?, &identity_pool_name, IdentityPoolPhaseEnum::IdentityCreated)
+            .await?;
         context_data
-            .send_event(
-                &self.get_identity_pool(client.clone()).await?,
-                IdentityPoolEventEnum::IdentityCreated,
-                Some(identity_name.to_owned()),
-            )
+            .send_event(&self.get_identity_pool(client.clone()).await?, IdentityPoolEventEnum::IdentityCreated, Some(identity_name.to_owned()))
             .await;
         if updated {
             // These instructions need to be done out of the context_data lock
@@ -160,7 +158,11 @@ impl IdentityHoprd {
         };
         if status.phase.eq(&IdentityHoprdPhaseEnum::Ready) || status.phase.eq(&IdentityHoprdPhaseEnum::InUse) {
             if self.annotations().contains_key(constants::ANNOTATION_LAST_CONFIGURATION) {
-                let previous_config_text: String = self.annotations().get(constants::ANNOTATION_LAST_CONFIGURATION).cloned().or_missing(constants::ANNOTATION_LAST_CONFIGURATION)?;
+                let previous_config_text: String = self
+                    .annotations()
+                    .get(constants::ANNOTATION_LAST_CONFIGURATION)
+                    .cloned()
+                    .or_missing(constants::ANNOTATION_LAST_CONFIGURATION)?;
                 match serde_json::from_str::<IdentityHoprd>(&previous_config_text) {
                     Ok(previous_cluster_hoprd) => {
                         if self.spec != previous_cluster_hoprd.spec {
@@ -177,7 +179,9 @@ impl IdentityHoprd {
                     }
                 }
             } else {
-                context_data.send_event(self, IdentityHoprdEventEnum::Failed, Some("cannot recover last configuration".to_string())).await;
+                context_data
+                    .send_event(self, IdentityHoprdEventEnum::Failed, Some("cannot recover last configuration".to_string()))
+                    .await;
                 self.update_phase(context_data.client.clone(), IdentityHoprdPhaseEnum::Failed, None).await?;
                 Err(Error::HoprdConfigError(format!(
                     "Could not modify IdentityHoprd {identity_name} because cannot recover last configuration"
@@ -205,7 +209,8 @@ impl IdentityHoprd {
                 context_data.send_event(self, IdentityHoprdEventEnum::Deleting, None).await;
                 self.update_phase(context_data.client.clone(), IdentityHoprdPhaseEnum::Deleting, None).await?;
                 info!("Starting to delete identity {identity_name} from namespace {identity_namespace}");
-                { // Delete PVC
+                {
+                    // Delete PVC
                     let pvc_api: Api<PersistentVolumeClaim> = Api::namespaced(client.clone(), &self.require_namespace()?);
                     crate::utils::delete_and_wait(pvc_api, &identity_name)
                         .await
@@ -221,7 +226,10 @@ impl IdentityHoprd {
                     if deletion_already_accounted {
                         debug!("Identity {identity_name} deletion was already accounted in its pool status, skipping duplicate decrement");
                     } else {
-                        if context_data.update_pool_status(&self.require_namespace()?, &self.spec.identity_pool_name, IdentityPoolPhaseEnum::IdentityDeleted).await? {
+                        if context_data
+                            .update_pool_status(&self.require_namespace()?, &self.spec.identity_pool_name, IdentityPoolPhaseEnum::IdentityDeleted)
+                            .await?
+                        {
                             self.mark_deletion_accounted(client.clone()).await?;
                         } else {
                             warn!("Identity pool {} not exists in namespace {}", &self.spec.identity_pool_name, &self.require_namespace()?);
@@ -229,10 +237,13 @@ impl IdentityHoprd {
                     }
                 }
                 // The pool may be already gone, so a missing pool must not block the deletion of the identity
-                        if let Some(identity_pool) = self.get_identity_pool_opt(client.clone()).await? {
+                if let Some(identity_pool) = self.get_identity_pool_opt(client.clone()).await? {
                     context_data.send_event(&identity_pool, IdentityPoolEventEnum::IdentityDeleted, Some(identity_name.to_owned())).await;
                 } else {
-                    warn!("Identity pool {} not exists in namespace {}, skipping the IdentityDeleted event", &self.spec.identity_pool_name, identity_namespace);
+                    warn!(
+                        "Identity pool {} not exists in namespace {}, skipping the IdentityDeleted event",
+                        &self.spec.identity_pool_name, identity_namespace
+                    );
                 }
                 // TODO Drain funds
                 resource_generics::delete_finalizer(client.clone(), self).await?;
@@ -286,8 +297,15 @@ impl IdentityHoprd {
             self.update_phase(context_data.client.clone(), IdentityHoprdPhaseEnum::Ready, None).await?;
 
             // Update pool to decrease locks. The pool may be already gone when the whole cluster is being deleted
-            if !context_data.update_pool_status(&self.require_namespace()?, &self.spec.identity_pool_name, IdentityPoolPhaseEnum::Unlocked).await? {
-                warn!("Identity pool {} not exists in namespace {}, skipping the unlock accounting", &self.spec.identity_pool_name, &self.require_namespace()?);
+            if !context_data
+                .update_pool_status(&self.require_namespace()?, &self.spec.identity_pool_name, IdentityPoolPhaseEnum::Unlocked)
+                .await?
+            {
+                warn!(
+                    "Identity pool {} not exists in namespace {}, skipping the unlock accounting",
+                    &self.spec.identity_pool_name,
+                    &self.require_namespace()?
+                );
             }
             if let Some(identity_pool) = self.get_identity_pool_opt(context_data.client.clone()).await? {
                 context_data.send_event(&identity_pool, IdentityPoolEventEnum::Unlocked, Some(self.name_any())).await;
@@ -333,7 +351,13 @@ impl IdentityHoprd {
                     identity_namespace,
                     identity_pool.status.as_ref().unwrap_or(&IdentityPoolStatus::default())
                 );
-                Err(Error::IdentityHoprdPoolError(format!("IdentityHoprd {} has an IdentityPool {} in namespace {} with status {:?}", self.name_any(), self.spec.identity_pool_name, identity_namespace, identity_pool.status.as_ref().unwrap_or(&IdentityPoolStatus::default()))))
+                Err(Error::IdentityHoprdPoolError(format!(
+                    "IdentityHoprd {} has an IdentityPool {} in namespace {} with status {:?}",
+                    self.name_any(),
+                    self.spec.identity_pool_name,
+                    identity_namespace,
+                    identity_pool.status.as_ref().unwrap_or(&IdentityPoolStatus::default())
+                )))
             }
         } else {
             warn!(
@@ -343,7 +367,12 @@ impl IdentityHoprd {
                 identity_namespace
             );
             context_data.send_event(self, IdentityHoprdEventEnum::Failed, Some("identity pool not found".to_string())).await;
-            Err(Error::IdentityHoprdPoolError(format!("IdentityHoprd {} cannot find IdentityPool {} in namespace {}", self.name_any(), self.spec.identity_pool_name, identity_namespace)))
+            Err(Error::IdentityHoprdPoolError(format!(
+                "IdentityHoprd {} cannot find IdentityPool {} in namespace {}",
+                self.name_any(),
+                self.spec.identity_pool_name,
+                identity_namespace
+            )))
         }
     }
 
@@ -352,16 +381,19 @@ impl IdentityHoprd {
         if let Some(pvc) = pvc_api.get_opt(&self.name_any()).await? {
             if pvc.metadata.deletion_timestamp.is_some() {
                 // PVC is terminating, wait and retry
-                context_data.send_event(self, IdentityHoprdEventEnum::Failed, Some("previous pvc is still in terminating state".to_string())).await;
+                context_data
+                    .send_event(self, IdentityHoprdEventEnum::Failed, Some("previous pvc is still in terminating state".to_string()))
+                    .await;
                 Err(Error::IdentityHoprdPVCError(format!("PVC {} is terminating, wait and retry", self.name_any())))
             } else {
                 // PVC exists and is not terminating (should not happen)
-            context_data.send_event(self, IdentityHoprdEventEnum::Failed, Some("unlinked pvc already exists with this name".to_string())).await;
-            Err(Error::IdentityHoprdPVCError(format!("PVC {} already exists", self.name_any())))
+                context_data
+                    .send_event(self, IdentityHoprdEventEnum::Failed, Some("unlinked pvc already exists with this name".to_string()))
+                    .await;
+                Err(Error::IdentityHoprdPVCError(format!("PVC {} already exists", self.name_any())))
             }
         } else {
             Ok(())
         }
     }
-
 }

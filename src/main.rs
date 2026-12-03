@@ -13,6 +13,7 @@ mod constants;
 mod context_data;
 mod events;
 mod hoprd;
+mod identity_claim;
 mod identity_hoprd;
 mod identity_pool;
 pub mod model;
@@ -27,8 +28,8 @@ use futures::{
     pin_mut,
     select,
 };
-use tracing::{info};
-use tracing_subscriber::{Layer, layer::SubscriberExt};
+use tracing::info;
+use tracing_subscriber::{layer::SubscriberExt, Layer};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -40,7 +41,7 @@ async fn main() -> Result<()> {
     // 2. Load operator configuration
     let operator_config = load_operator_config().await.map_err(|e| anyhow!("Failed to load operator configuration: {e}"))?;
 
-    // 3. Determine operator mode and start appropriate components  
+    // 3. Determine operator mode and start appropriate components
     let mode = std::env::var("OPERATOR_MODE").unwrap_or_else(|_| "controller".into());
     match mode.as_str() {
         "webhook" => {
@@ -95,38 +96,35 @@ async fn start_controllers(operator_config: operator_config::OperatorConfig) -> 
     info!("Starting Controllers...");
     let controller_identity_pool = identity_pool::identity_pool_controller::run(client.clone(), context_data.clone(), cron_job_faucet_writer).fuse();
     let controller_identity_hoprd = identity_hoprd::identity_hoprd_controller::run(client.clone(), context_data.clone()).fuse();
+    let controller_identity_claim = identity_claim::identity_claim_controller::run(client.clone(), context_data.clone()).fuse();
     let controller_hoprd = hoprd::hoprd_controller::run(client.clone(), context_data.clone(), deployment_writer).fuse();
     let controller_cluster = cluster::cluster_controller::run(client.clone(), context_data.clone()).fuse();
 
-    pin_mut!(controller_identity_pool, controller_identity_hoprd, controller_hoprd, controller_cluster);
+    pin_mut!(controller_identity_pool, controller_identity_hoprd, controller_identity_claim, controller_hoprd, controller_cluster);
     select! {
         () = controller_identity_pool => println!("Controller IdentityPool exited"),
         () = controller_identity_hoprd => println!("Controller IdentityHoprd exited"),
+        () = controller_identity_claim => println!("Controller IdentityClaim exited"),
         () = controller_hoprd => println!("Controller Hoprd exited"),
         () = controller_cluster => println!("Controller ClusterHoprd exited"),
     }
     Ok(())
 }
 
-
-    // let subscriber = FmtSubscriber::builder().with_env_filter(EnvFilter::from_default_env()).finish();
-    // tracing::subscriber::set_global_default(subscriber).expect("setting default subscriber failed");
+// let subscriber = FmtSubscriber::builder().with_env_filter(EnvFilter::from_default_env()).finish();
+// tracing::subscriber::set_global_default(subscriber).expect("setting default subscriber failed");
 
 fn init_logger() -> anyhow::Result<()> {
     let env_filter = match tracing_subscriber::EnvFilter::try_from_default_env() {
         Ok(filter) => filter,
         Err(_) => tracing_subscriber::filter::EnvFilter::new("info")
             .add_directive("kube=info".parse()?)
-            .add_directive("kube_client=info".parse()?)
+            .add_directive("kube_client=info".parse()?),
     };
 
     let registry = tracing_subscriber::Registry::default().with(env_filter);
 
-    let format = tracing_subscriber::fmt::layer()
-        .with_level(true)
-        .with_target(true)
-        .with_thread_ids(true)
-        .with_thread_names(false);
+    let format = tracing_subscriber::fmt::layer().with_level(true).with_target(true).with_thread_ids(true).with_thread_names(false);
 
     let format = format.json().boxed();
 

@@ -52,3 +52,13 @@ app.kubernetes.io/instance: {{ include "hoprd-operator.name" . }}
 
 {{- end }}
 
+
+{{/*
+Keel annotations of the operator Deployments, so the images are updated automatically when a tag changes
+*/}}
+{{- define "hoprd-operator.keelAnnotations" -}}
+{{- if .Values.hoprdOperator.keel.enabled }}
+keel.sh/policy: {{ .Values.hoprdOperator.keel.policy | quote }}
+keel.sh/match-tag: "true"
+{{- end }}
+{{- end }}

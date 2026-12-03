@@ -43,6 +43,46 @@ status:
   phase: Ready
   size: 7
 ````
+- **IdentityClaim**: This resource lets a workload that is not a `Hoprd` node (for example, any other pod) borrow `Ready` identities of an `IdentityPool` for a limited time. The `spec.lifetime` is compulsory (`30m`, `24h`, `2d`...) and cannot exceed the maximum configured in the operator (`hoprdOperator.identityClaim.maxLifetimeHours`, `48` by default). The `spec.amount` is the number of identities claimed at once (`1` by default, at most `hoprdOperator.identityClaim.maxAmount`, `30` in the Helm chart). The spec is immutable.
+  The claim goes through the phases `Pending` (waiting for enough `Ready` identities, it is retried every few seconds), `Bound`, `Expired` and `Failed` (invalid lifetime or amount). The identities are bound all together or none is, so a claim never holds a partial set. On `Bound`, the operator locks the identities (`status.identityNames`) and creates a `Secret` with the same name as the claim, with a single entry `identities.json`: a JSON with one element per identity under `nodes`.
+````
+{
+  "nodes": [
+    {
+      "name": "hoprd-core-rotsee-1",
+      "identity_file": "<base64 of the identity file>",
+      "env_vars": "<base64 of the environment variables file>"
+    }
+  ]
+}
+````
+  The `identity_file` is kept in base64, as stored in the `IdentityHoprd`, so decode it before writing it as `.hopr-id`. `env_vars` is also base64: once decoded it is a file with one `KEY=value` per line (`HOPRD_PASSWORD`, `HOPRD_NODE_ADDRESS`, `HOPRD_SAFE_ADDRESS`, `HOPRD_MODULE_ADDRESS` and `OTEL_SERVICE_NAME`, set to the name of the identity, which is also the `name` of the node), ready to be used as an env file. The `Secret` value is the JSON itself: Kubernetes already base64-encodes it in `data`, so `kubectl get secret -o jsonpath='{.data.identities\.json}' | base64 -d` returns the JSON above.
+
+  When the lifetime elapses (`status.expiresAt`), or the claim is deleted, the `Secret` is removed and all the identities return to the pool. The lifetime starts counting when the claim is bound, not when it is created.
+````
+apiVersion: hoprnet.org/v1alpha3
+kind: IdentityClaim
+metadata:
+  name: my-pod-identity
+  namespace: core-team
+spec:
+  identityPoolName: hoprd-core-rotsee
+  lifetime: 24h
+  amount: 3
+````
+  The requester only needs RBAC on `identityclaims` (create/get/watch/delete) and on the `Secret`s in its own namespace, and mounts the secret as a volume:
+````
+volumes:
+  - name: hopr-identities
+    secret:
+      secretName: my-pod-identity
+volumeMounts:
+  - name: hopr-identities
+    mountPath: /app/hoprd-identities
+    readOnly: true
+````
+  Wait for it with `kubectl wait identityclaim/my-pod-identity --for=jsonpath='{.status.phase}'=Bound`. Note that the identities (and their password) are shared with whoever held them before, so the claim does not rotate keys.
+
 - **IdentityHoprd**: This resource manages the identity of a Hoprd resource. A `IdentityHoprd` always belongs to a `IdentityPool`. This resource stores all the information that is needed to be able to run a Hoprd node. It contains the base64 encoded format of the identity file, the peerId, node address, safe address and module address. The only missing part to run the node is the identity password which is stored in the `Secret` referenced by the `IdentityPool` to which this resource belongs. On the creation of a `IdentityHoprd` resource, the operator will create the persistent volume claim. This means that the storage of the node is not linked to the `Hoprd` resource but to the `IdentityHoprd` resources, being able to remove the `Hoprd` resources or scale it down without loosing the database of the `IdentityHoprd`.
 Bellow is described the contents of a sample IdentityHoprd which is in used by the HoprdNode named `hoprd-core-rotsee-1`.
 ````

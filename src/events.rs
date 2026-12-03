@@ -219,6 +219,57 @@ impl ResourceEvent for IdentityHoprdEventEnum {
     }
 }
 
+pub enum IdentityClaimEventEnum {
+    Initialized,
+    Bound,
+    Expired,
+    Failed,
+    Deleting,
+}
+
+impl ResourceEvent for IdentityClaimEventEnum {
+    fn to_event(&self, attribute: Option<String>) -> Event {
+        let parsed_attribute = unwrap_attribute(&attribute);
+        match self {
+            IdentityClaimEventEnum::Initialized => Event {
+                type_: EventType::Normal,
+                reason: "Initialized".to_string(),
+                note: Some("Identity claim registered, waiting for a ready identity".to_owned()),
+                action: "Identity claim initialized".to_string(),
+                secondary: None,
+            },
+            IdentityClaimEventEnum::Bound => Event {
+                type_: EventType::Normal,
+                reason: "Bound".to_string(),
+                note: Some(format!("Identity {} bound to the claim", parsed_attribute)),
+                action: "Identity claim bound to an identity".to_string(),
+                secondary: None,
+            },
+            IdentityClaimEventEnum::Expired => Event {
+                type_: EventType::Normal,
+                reason: "Expired".to_string(),
+                note: Some("The lifetime of the claim elapsed and the identity was released".to_owned()),
+                action: "Identity claim expired".to_string(),
+                secondary: None,
+            },
+            IdentityClaimEventEnum::Failed => Event {
+                type_: EventType::Warning,
+                reason: "Failed".to_string(),
+                note: Some(format!("Invalid identity claim: {}", parsed_attribute)),
+                action: "Identity claim validations have failed".to_string(),
+                secondary: None,
+            },
+            IdentityClaimEventEnum::Deleting => Event {
+                type_: EventType::Normal,
+                reason: "Deleting".to_string(),
+                note: Some("Identity claim is being deleted and its identity released".to_owned()),
+                action: "Identity claim deletion started".to_string(),
+                secondary: None,
+            },
+        }
+    }
+}
+
 pub enum IdentityPoolEventEnum {
     Initialized,
     Failed,

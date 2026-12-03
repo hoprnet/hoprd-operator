@@ -21,10 +21,10 @@ use tokio::time::Duration;
 use tracing::error;
 
 use crate::{
+    certificate::Certificate,
     constants::{self},
     context_data::ContextData,
     hoprd::hoprd_resource::{Hoprd, HoprdPhaseEnum},
-    certificate::Certificate,
     model::Error,
     utils,
 };

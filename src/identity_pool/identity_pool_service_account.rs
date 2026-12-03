@@ -1,7 +1,7 @@
 use k8s_openapi::api::core::v1::ServiceAccount;
 use k8s_openapi::api::rbac::v1::{PolicyRule, Role, RoleBinding, RoleRef, Subject};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
-use kube::api::{PostParams};
+use kube::api::PostParams;
 use kube::core::ObjectMeta;
 use kube::{Api, Client};
 use std::sync::Arc;
@@ -77,7 +77,7 @@ async fn create_role(context_data: Arc<ContextData>, namespace: &String, name: &
 }
 
 async fn create_role_binding(context_data: Arc<ContextData>, namespace: &String, name: &String, owner_references: Option<Vec<OwnerReference>>) -> Result<RoleBinding, Error> {
-    let labels = utils::common_lables(name.to_owned(),None, None);
+    let labels = utils::common_lables(name.to_owned(), None, None);
     let api: Api<RoleBinding> = Api::namespaced(context_data.client.clone(), namespace);
     let role_binding: RoleBinding = RoleBinding {
         metadata: ObjectMeta {

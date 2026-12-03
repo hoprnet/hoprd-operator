@@ -55,7 +55,14 @@ pub async fn create_service(
     Ok(())
 }
 
-async fn apply_service(client: Client, service_name: &str, namespace: &str, labels: BTreeMap<String, String>, owner_references: Option<Vec<OwnerReference>>, ports: Vec<ServicePort>) -> Result<(), HoprdError> {
+async fn apply_service(
+    client: Client,
+    service_name: &str,
+    namespace: &str,
+    labels: BTreeMap<String, String>,
+    owner_references: Option<Vec<OwnerReference>>,
+    ports: Vec<ServicePort>,
+) -> Result<(), HoprdError> {
     let service: Service = Service {
         metadata: ObjectMeta {
             name: Some(service_name.to_owned()),
@@ -112,7 +119,10 @@ mod tests {
     #[test]
     fn build_ports_lists_the_p2p_port_for_both_protocols() {
         let ports = build_ports(9000);
-        let named: Vec<(String, i32, String)> = ports.iter().map(|port| (port.name.clone().unwrap_or_default(), port.port, port.protocol.clone().unwrap_or_default())).collect();
+        let named: Vec<(String, i32, String)> = ports
+            .iter()
+            .map(|port| (port.name.clone().unwrap_or_default(), port.port, port.protocol.clone().unwrap_or_default()))
+            .collect();
         assert_eq!(named, vec![("p2p-tcp".to_owned(), 9000, "TCP".to_owned()), ("p2p-udp".to_owned(), 9000, "UDP".to_owned())]);
     }
 }

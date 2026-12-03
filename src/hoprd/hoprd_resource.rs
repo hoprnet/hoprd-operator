@@ -1,15 +1,17 @@
 use crate::cluster::cluster_hoprd::{ClusterHoprd, ClusterHoprdPhaseEnum};
-use crate::utils::{OptionExt, ResourceIdentity};
 use crate::events::{ClusterHoprdEventEnum, HoprdEventEnum, IdentityHoprdEventEnum, IdentityPoolEventEnum};
 use crate::identity_hoprd::identity_hoprd_resource::{IdentityHoprd, IdentityHoprdPhaseEnum};
 use crate::identity_pool::identity_pool_resource::{IdentityPool, IdentityPoolPhaseEnum};
 use crate::model::Error;
 use crate::resource_generics;
+use crate::utils::{OptionExt, ResourceIdentity};
 use crate::{
     constants,
     context_data::ContextData,
     hoprd::{
-        hoprd_deployment, hoprd_deployment_spec::HoprdDeploymentSpec, hoprd_gateway,
+        hoprd_deployment,
+        hoprd_deployment_spec::HoprdDeploymentSpec,
+        hoprd_gateway,
         hoprd_gateway::{GatewayTarget, HoprdGatewaySpec},
         hoprd_network_policy, hoprd_service,
     },
@@ -126,7 +128,15 @@ impl Hoprd {
         if let Some(identity) = self.lock_identity(context_data.clone()).await? {
             resource_generics::add_finalizer(client.clone(), self).await;
             let network = hoprd_gateway::create_networking(context_data.clone(), self).await?;
-            hoprd_service::create_service(context_data.clone(), &hoprd_name, &hoprd_namespace, &self.spec.identity_pool_name, network.p2p_port, owner_reference.to_owned()).await?;
+            hoprd_service::create_service(
+                context_data.clone(),
+                &hoprd_name,
+                &hoprd_namespace,
+                &self.spec.identity_pool_name,
+                network.p2p_port,
+                owner_reference.to_owned(),
+            )
+            .await?;
             hoprd_network_policy::create_network_policy(context_data.clone(), self, network.p2p_port, owner_reference.to_owned()).await?;
             hoprd_deployment::create_deployment(context_data.clone(), self, &identity, &network.host, network.p2p_port).await?;
             self.wait_deployment(client.clone()).await?;
@@ -162,7 +172,11 @@ impl Hoprd {
             }
             warn!("Detected a change in Hoprd {hoprd_name} while was in Failed phase. Automatically recovering to a Running/Stopped phase");
         } else if self.annotations().contains_key(constants::ANNOTATION_LAST_CONFIGURATION) {
-            let previous_hoprd_text: String = self.annotations().get(constants::ANNOTATION_LAST_CONFIGURATION).cloned().or_missing(constants::ANNOTATION_LAST_CONFIGURATION)?;
+            let previous_hoprd_text: String = self
+                .annotations()
+                .get(constants::ANNOTATION_LAST_CONFIGURATION)
+                .cloned()
+                .or_missing(constants::ANNOTATION_LAST_CONFIGURATION)?;
             match serde_json::from_str::<Hoprd>(&previous_hoprd_text) {
                 Ok(previous_hoprd) => {
                     if let Some(identity) = self.get_identity(client.clone()).await? {
@@ -202,7 +216,15 @@ impl Hoprd {
     async fn apply_modification(&mut self, context_data: Arc<ContextData>, identity: &IdentityHoprd, previous_deployment_spec: Option<HoprdDeploymentSpec>) -> Result<(), Error> {
         let hoprd_namespace: String = self.require_namespace()?;
         let hoprd_name: String = self.name_any();
-        hoprd_deployment::modify_deployment(context_data.clone(), &hoprd_name.to_owned(), &hoprd_namespace.to_owned(), &self.spec.to_owned(), previous_deployment_spec, identity).await?;
+        hoprd_deployment::modify_deployment(
+            context_data.clone(),
+            &hoprd_name.to_owned(),
+            &hoprd_namespace.to_owned(),
+            &self.spec.to_owned(),
+            previous_deployment_spec,
+            identity,
+        )
+        .await?;
         if self.spec_mut().delete_database.unwrap_or(false) {
             info!("Deleting database for Hoprd node {hoprd_name} in namespace {hoprd_namespace}");
             hoprd_deployment::delete_database(context_data.clone(), &hoprd_name.to_owned(), &hoprd_namespace.to_owned()).await?;
@@ -297,7 +319,7 @@ impl Hoprd {
         if let Some(cluster) = self.notify_deletion_to_cluster(context_data.clone()).await? {
             context_data.send_event(&cluster, ClusterHoprdEventEnum::NodeDeleted, None).await;
             cluster.update_status(context_data.clone(), ClusterHoprdPhaseEnum::NodeDeleted).await?;
-        } 
+        }
         resource_generics::delete_finalizer(client.clone(), self).await?;
         info!("Hoprd node {hoprd_name} in namespace {hoprd_namespace} has been successfully deleted");
         Ok(Action::await_change()) // Makes no sense to delete after a successful delete, as the resource is gone
@@ -316,7 +338,8 @@ impl Hoprd {
                 let identity_pool: &mut IdentityPool = Arc::<IdentityPool>::make_mut(&mut identity_pool_arc);
                 if let Some(identity) = identity_pool.get_ready_identity(context_data.client.clone(), identity_name, &self.name_any()).await? {
                     let already_locked = identity.status.as_ref().is_some_and(|status| status.phase == IdentityHoprdPhaseEnum::InUse);
-                    if !already_locked { // If the identity is already locked, it means that the Hoprd node that was using it is in a failed state and we are trying to recover it, so we don't need to update the status of the identity and the identity pool
+                    if !already_locked {
+                        // If the identity is already locked, it means that the Hoprd node that was using it is in a failed state and we are trying to recover it, so we don't need to update the status of the identity and the identity pool
                         identity.update_phase(context_data.client.clone(), IdentityHoprdPhaseEnum::InUse, hoprd_name.clone()).await?;
                         identity_pool.update_status(context_data.client.clone(), IdentityPoolPhaseEnum::Locked).await?;
                         context_state.update_identity_pool(identity_pool.to_owned());
@@ -376,7 +399,6 @@ impl Hoprd {
         })?;
         Ok(())
     }
-
 
     async fn notify_deletion_to_cluster(&self, context_data: Arc<ContextData>) -> Result<Option<ClusterHoprd>, Error> {
         if let Some(owner_reference) = self.owner_references().to_owned().first() {

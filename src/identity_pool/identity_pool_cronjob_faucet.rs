@@ -1,5 +1,5 @@
-use k8s_openapi::api::batch::v1::{CronJob, CronJobSpec, JobSpec, JobTemplateSpec};
 use crate::utils::{OptionExt, ResourceIdentity};
+use k8s_openapi::api::batch::v1::{CronJob, CronJobSpec, JobSpec, JobTemplateSpec};
 use k8s_openapi::api::core::v1::{Container, EmptyDirVolumeSource, EnvVar, EnvVarSource, PodSpec, PodTemplateSpec, SecretKeySelector, Volume, VolumeMount};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use kube::api::{Patch, PatchParams, PostParams};
@@ -72,7 +72,10 @@ async fn build_args_line() -> Option<Vec<String>> {
 fn validate_funding(identity_pool: &IdentityPool) -> Result<(), Error> {
     let network = &identity_pool.spec.network;
     if network.is_empty() || !network.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
-        return Err(Error::UserInputError(format!("Invalid network '{}': only alphanumeric characters, '-', '_' and '.' are allowed", network)));
+        return Err(Error::UserInputError(format!(
+            "Invalid network '{}': only alphanumeric characters, '-', '_' and '.' are allowed",
+            network
+        )));
     }
     let native_amount = identity_pool.spec.funding.as_ref().map(|funding| funding.native_amount.to_string()).unwrap_or_default();
     let is_decimal = !native_amount.is_empty() && native_amount.chars().all(|c| c.is_ascii_digit() || c == '.') && native_amount.chars().filter(|c| *c == '.').count() <= 1;
@@ -86,9 +89,21 @@ fn validate_funding(identity_pool: &IdentityPool) -> Result<(), Error> {
 fn get_faucet_env_vars(context_data: &ContextData, identity_pool: &IdentityPool) -> Vec<EnvVar> {
     let native_amount = identity_pool.spec.funding.as_ref().map(|funding| funding.native_amount.to_string()).unwrap_or_default();
     vec![
-        EnvVar { name: "FAUCET_PROVIDER_URL".to_owned(), value: Some(context_data.config.hopli_rpc_provider_url.to_owned()), ..EnvVar::default() },
-        EnvVar { name: "FAUCET_NETWORK".to_owned(), value: Some(identity_pool.spec.network.to_owned()), ..EnvVar::default() },
-        EnvVar { name: "FAUCET_NATIVE_AMOUNT".to_owned(), value: Some(native_amount), ..EnvVar::default() },
+        EnvVar {
+            name: "FAUCET_PROVIDER_URL".to_owned(),
+            value: Some(context_data.config.hopli_rpc_provider_url.to_owned()),
+            ..EnvVar::default()
+        },
+        EnvVar {
+            name: "FAUCET_NETWORK".to_owned(),
+            value: Some(identity_pool.spec.network.to_owned()),
+            ..EnvVar::default()
+        },
+        EnvVar {
+            name: "FAUCET_NATIVE_AMOUNT".to_owned(),
+            value: Some(native_amount),
+            ..EnvVar::default()
+        },
     ]
 }
 
@@ -234,7 +249,10 @@ mod tests {
             IdentityPoolSpec {
                 network: network.to_owned(),
                 secret_name: "secret".to_owned(),
-                funding: native_amount.map(|amount| IdentityPoolFunding { schedule: "0 0 * * *".to_owned(), native_amount: amount.to_owned() }),
+                funding: native_amount.map(|amount| IdentityPoolFunding {
+                    schedule: "0 0 * * *".to_owned(),
+                    native_amount: amount.to_owned(),
+                }),
             },
         )
     }

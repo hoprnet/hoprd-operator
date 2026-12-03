@@ -3,7 +3,8 @@ use kube::{
     api::Api,
     client::Client,
     runtime::{
-        controller::{Action, Controller}, watcher::Config
+        controller::{Action, Controller},
+        watcher::Config,
     },
     Resource, Result,
 };
@@ -51,7 +52,11 @@ fn determine_action(cluster_hoprd: &ClusterHoprd) -> ClusterHoprdAction {
         } else {
             ClusterHoprdAction::Create
         }
-    } else if cluster_hoprd.status.as_ref().is_some_and(|status| matches!(status.phase, ClusterHoprdPhaseEnum::NotScaled | ClusterHoprdPhaseEnum::Scaling)) {
+    } else if cluster_hoprd
+        .status
+        .as_ref()
+        .is_some_and(|status| matches!(status.phase, ClusterHoprdPhaseEnum::NotScaled | ClusterHoprdPhaseEnum::Scaling))
+    {
         ClusterHoprdAction::Rescale
     } else if cluster_hoprd.status.as_ref().is_some_and(|status| status.phase == ClusterHoprdPhaseEnum::Deleting) {
         ClusterHoprdAction::NoOp

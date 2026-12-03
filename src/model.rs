@@ -26,16 +26,10 @@ pub enum Error {
     HoprdConfigError(String),
 
     #[error("YAML Parsing error: {0}")]
-    ParserError(
-        #[from]
-        serde_yml::Error,
-    ),
+    ParserError(#[from] serde_yml::Error),
 
     #[error("JSON error: {0}")]
-    JsonError(
-        #[from]
-        serde_json::Error,
-    ),
+    JsonError(#[from] serde_json::Error),
 
     /// The hoprd configuration is invalid
     #[error("ClusterHoprd synch error: {0}")]
@@ -59,10 +53,7 @@ pub enum Error {
 
     /// Waiting for a Kubernetes condition failed
     #[error("Wait error: {0}")]
-    WaitError(
-        #[from]
-        kube::runtime::wait::Error,
-    ),
+    WaitError(#[from] kube::runtime::wait::Error),
 
     /// A field that the operator needs is not present in the resource or in the cluster object
     #[error("Missing required field: {0}")]
