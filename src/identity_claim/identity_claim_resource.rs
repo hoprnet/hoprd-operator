@@ -28,6 +28,13 @@ pub struct IdentityClaimSpec {
     pub identity_pool_name: String,
     /// How long the claim lives, e.g. `90m`, `24h` or `2d`. It cannot exceed the maximum configured in the operator
     pub lifetime: String,
+    /// How many identities are claimed at once. They are all bound together or none is. It cannot exceed the maximum configured in the operator
+    #[serde(default = "default_amount")]
+    pub amount: u32,
+}
+
+fn default_amount() -> u32 {
+    1
 }
 
 /// The status object of `IdentityClaim`
@@ -36,8 +43,9 @@ pub struct IdentityClaimSpec {
 pub struct IdentityClaimStatus {
     pub phase: IdentityClaimPhaseEnum,
     pub observed_generation: i64,
-    /// Name of the `IdentityHoprd` that is bound to this claim
-    pub identity_name: Option<String>,
+    /// Names of the `IdentityHoprd` resources that are bound to this claim
+    #[serde(default)]
+    pub identity_names: Vec<String>,
     /// Name of the `Secret` that holds the identity data
     pub secret_name: Option<String>,
     /// Moment (RFC 3339) when the claim expires and the identity is released
@@ -108,17 +116,49 @@ pub fn validate_lifetime(text: &str, max_lifetime: Duration) -> Result<Duration,
     Ok(lifetime)
 }
 
-/// Content of the `.env-hoprd` file stored in the claim `Secret`
-fn env_file_content(password: &str, identity: &IdentityHoprd) -> String {
+/// Checks that the amount of identities is at least one and does not exceed the maximum allowed by the operator
+pub fn validate_amount(amount: u32, max_amount: u32) -> Result<u32, String> {
+    if amount == 0 {
+        return Err("amount must be greater than zero".to_owned());
+    }
+    if amount > max_amount {
+        return Err(format!("amount {amount} exceeds the maximum allowed by the operator ({max_amount})"));
+    }
+    Ok(amount)
+}
+
+/// Environment variables of the Hoprd node, one `KEY=value` per line, ready to be sourced or loaded as an env file
+fn env_vars_content(password: &str, identity: &IdentityHoprd) -> String {
     format!(
-        "{}={}\n{}={}\n{}={}\n",
+        "{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n",
         constants::HOPRD_PASSWORD,
         password,
+        constants::HOPRD_NODE_ADDRESS,
+        identity.spec.node_address,
         constants::HOPRD_SAFE_ADDRESS,
         identity.spec.safe_address,
         constants::HOPRD_MODULE_ADDRESS,
-        identity.spec.module_address
+        identity.spec.module_address,
+        constants::OTEL_SERVICE_NAME,
+        identity.name_any()
     )
+}
+
+/// Content of the `identities.json` entry stored in the claim `Secret`: one element per bound identity under `nodes`.
+/// The identity file is kept as the base64 text stored in the `IdentityHoprd`, which is safe for any content.
+/// `env_vars` is the base64 of the environment variables file of the node, as `identity_file` is the base64 of the identity file.
+fn identities_file_content(password: &str, identities: &[IdentityHoprd]) -> String {
+    let nodes: Vec<serde_json::Value> = identities
+        .iter()
+        .map(|identity| {
+            serde_json::json!({
+                "name": identity.name_any(),
+                "identity_file": identity.spec.identity_file.trim(),
+                "env_vars": general_purpose::STANDARD.encode(env_vars_content(password, identity)),
+            })
+        })
+        .collect();
+    serde_json::json!({ "nodes": nodes }).to_string()
 }
 
 impl IdentityClaim {
@@ -132,14 +172,24 @@ impl IdentityClaim {
         Duration::from_secs(context_data.config.identity_claim.max_lifetime_hours.saturating_mul(3600))
     }
 
+    pub fn max_amount(context_data: &ContextData) -> u32 {
+        context_data.config.identity_claim.max_amount
+    }
+
+    /// Validates the lifetime and the amount of the claim against the limits of the operator, returning the lifetime
+    fn validate(&self, context_data: &ContextData) -> Result<Duration, String> {
+        validate_amount(self.spec.amount, Self::max_amount(context_data))?;
+        validate_lifetime(&self.spec.lifetime, Self::max_lifetime(context_data))
+    }
+
     /// Handle the creation of the IdentityClaim resource
     pub async fn create(&self, context_data: Arc<ContextData>) -> Result<Action, Error> {
         let client = context_data.client.clone();
         resource_generics::add_finalizer(client.clone(), self).await;
-        match validate_lifetime(&self.spec.lifetime, Self::max_lifetime(&context_data)) {
+        match self.validate(&context_data) {
             Ok(_) => {
                 context_data.send_event(self, IdentityClaimEventEnum::Initialized, None).await;
-                self.update_status(client, IdentityClaimPhaseEnum::Pending, None, None, None, None).await?;
+                self.update_status(client, IdentityClaimPhaseEnum::Pending, vec![], None, None, None).await?;
             }
             Err(message) => self.fail(&context_data, message).await?,
         }
@@ -150,7 +200,7 @@ impl IdentityClaim {
     pub async fn bind(&self, context_data: Arc<ContextData>) -> Result<Action, Error> {
         let client = context_data.client.clone();
         let namespace = self.require_namespace()?;
-        let lifetime = match validate_lifetime(&self.spec.lifetime, Self::max_lifetime(&context_data)) {
+        let lifetime = match self.validate(&context_data) {
             Ok(lifetime) => lifetime,
             Err(message) => {
                 self.fail(&context_data, message).await?;
@@ -167,14 +217,16 @@ impl IdentityClaim {
         let password = self.read_password(&client, &identity_pool).await?;
         self.check_secret_is_free(&client).await?;
 
-        let Some(identity) = self.lock_identity(&context_data).await? else {
-            self.wait(&context_data, format!("No Ready identity available in IdentityPool {}", self.spec.identity_pool_name))
-                .await?;
-            return Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY)));
+        let identities = match self.lock_identities(&context_data).await? {
+            Ok(identities) => identities,
+            Err(message) => {
+                self.wait(&context_data, message).await?;
+                return Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY)));
+            }
         };
-        let identity_name = identity.name_any();
-        if let Err(error) = self.create_secret(&client, &identity, &password).await {
-            error!("Could not create the secret of IdentityClaim {}, releasing identity {identity_name}: {error}", self.name_any());
+        let identity_names: Vec<String> = identities.iter().map(|identity| identity.name_any()).collect();
+        if let Err(error) = self.create_secret(&client, &identities, &password).await {
+            error!("Could not create the secret of IdentityClaim {}, releasing identities {identity_names:?}: {error}", self.name_any());
             self.release(&context_data).await?;
             return Err(error);
         }
@@ -182,16 +234,18 @@ impl IdentityClaim {
         self.update_status(
             client.clone(),
             IdentityClaimPhaseEnum::Bound,
-            Some(identity_name.clone()),
+            identity_names.clone(),
             Some(self.name_any()),
             Some(expires_at.to_rfc3339()),
             None,
         )
         .await?;
-        context_data.send_event(&identity_pool, IdentityPoolEventEnum::Locked, Some(self.holder_name())).await;
-        context_data.send_event(&identity, IdentityHoprdEventEnum::InUse, Some(self.holder_name())).await;
-        context_data.send_event(self, IdentityClaimEventEnum::Bound, Some(identity_name.clone())).await;
-        info!("IdentityClaim {} in namespace {namespace} bound to identity {identity_name} until {expires_at}", self.name_any());
+        for identity in &identities {
+            context_data.send_event(&identity_pool, IdentityPoolEventEnum::Locked, Some(self.holder_name())).await;
+            context_data.send_event(identity, IdentityHoprdEventEnum::InUse, Some(self.holder_name())).await;
+        }
+        context_data.send_event(self, IdentityClaimEventEnum::Bound, Some(identity_names.join(", "))).await;
+        info!("IdentityClaim {} in namespace {namespace} bound to identities {identity_names:?} until {expires_at}", self.name_any());
         Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY)))
     }
 
@@ -210,7 +264,7 @@ impl IdentityClaim {
         }
         let client = context_data.client.clone();
         self.release(&context_data).await?;
-        self.update_status(client, IdentityClaimPhaseEnum::Expired, None, None, None, Some("The lifetime of the claim has elapsed".to_owned()))
+        self.update_status(client, IdentityClaimPhaseEnum::Expired, vec![], None, None, Some("The lifetime of the claim has elapsed".to_owned()))
             .await?;
         context_data.send_event(self, IdentityClaimEventEnum::Expired, None).await;
         info!("IdentityClaim {} in namespace {} expired", self.name_any(), self.require_namespace()?);
@@ -232,7 +286,7 @@ impl IdentityClaim {
         let namespace = self.require_namespace()?;
         let holder = self.holder_name();
         let identity_api: Api<IdentityHoprd> = Api::namespaced(client.clone(), &namespace);
-        // Looked up by holder instead of by `status.identityName`, so a lock that was never recorded in the status is released too
+        // Looked up by holder instead of by `status.identityNames`, so a lock that was never recorded in the status is released too
         for identity in identity_api.list(&ListParams::default()).await? {
             let held = identity
                 .status
@@ -251,34 +305,57 @@ impl IdentityClaim {
         Ok(())
     }
 
-    /// Locks a `Ready` identity of the pool. The pool lock is shared with the `Hoprd` nodes, so an identity is never handed out twice.
-    /// An identity already held by this claim is returned again, which makes the binding retryable.
-    async fn lock_identity(&self, context_data: &Arc<ContextData>) -> Result<Option<IdentityHoprd>, Error> {
+    /// Locks `spec.amount` identities of the pool, all together or none. The inner `Err` is the reason why they cannot be locked yet.
+    /// The pool lock is shared with the `Hoprd` nodes, so an identity is never handed out twice.
+    /// Identities already held by this claim are returned again, which makes the binding retryable.
+    async fn lock_identities(&self, context_data: &Arc<ContextData>) -> Result<Result<Vec<IdentityHoprd>, String>, Error> {
         let client = context_data.client.clone();
         let holder = self.holder_name();
+        let amount = usize::try_from(self.spec.amount).unwrap_or(usize::MAX);
         let mut state = context_data.state.write().await;
         let Some(mut identity_pool_arc) = state.get_identity_pool(&self.require_namespace()?, &self.spec.identity_pool_name) else {
-            warn!("IdentityPool {} is not known yet by the operator", self.spec.identity_pool_name);
-            return Ok(None);
+            return Ok(Err(format!("IdentityPool {} is not known yet by the operator", self.spec.identity_pool_name)));
         };
         let identity_pool: &mut IdentityPool = Arc::<IdentityPool>::make_mut(&mut identity_pool_arc);
         let mut identities = identity_pool.get_pool_identities(client.clone()).await?;
         identities.sort_by_key(|identity| identity.name_any());
         let phase_of = |identity: &IdentityHoprd| identity.status.as_ref().map(|status| (status.phase, status.hoprd_node_name.clone()));
-        let already_mine = identities
+        let mine: Vec<&IdentityHoprd> = identities
             .iter()
-            .find(|identity| phase_of(identity).is_some_and(|(phase, node)| phase == IdentityHoprdPhaseEnum::InUse && node.as_deref() == Some(holder.as_str())));
-        let ready = identities.iter().find(|identity| phase_of(identity).is_some_and(|(phase, _)| phase == IdentityHoprdPhaseEnum::Ready));
-        if let Some(identity) = already_mine {
-            return Ok(Some(identity.clone()));
+            .filter(|identity| phase_of(identity).is_some_and(|(phase, node)| phase == IdentityHoprdPhaseEnum::InUse && node.as_deref() == Some(holder.as_str())))
+            .collect();
+        let ready: Vec<&IdentityHoprd> = identities
+            .iter()
+            .filter(|identity| phase_of(identity).is_some_and(|(phase, _)| phase == IdentityHoprdPhaseEnum::Ready))
+            .collect();
+        let missing = amount.saturating_sub(mine.len());
+        if ready.len() < missing {
+            return Ok(Err(format!(
+                "Only {} Ready identities available in IdentityPool {}, {} requested",
+                mine.len() + ready.len(),
+                self.spec.identity_pool_name,
+                amount
+            )));
         }
-        let Some(identity) = ready else {
-            return Ok(None);
-        };
-        identity.update_phase(client.clone(), IdentityHoprdPhaseEnum::InUse, Some(holder)).await?;
-        identity_pool.update_status(client, IdentityPoolPhaseEnum::Locked).await?;
+        let mut locked: Vec<IdentityHoprd> = mine.into_iter().take(amount).cloned().collect();
+        let mut failure: Option<Error> = None;
+        for identity in ready.into_iter().take(missing) {
+            if let Err(error) = identity.update_phase(client.clone(), IdentityHoprdPhaseEnum::InUse, Some(holder.clone())).await {
+                failure = Some(error);
+                break;
+            }
+            if let Err(error) = identity_pool.update_status(client.clone(), IdentityPoolPhaseEnum::Locked).await {
+                failure = Some(error);
+                break;
+            }
+            locked.push(identity.clone());
+        }
+        // The cache is updated even after a failure, as the locks done so far are already counted in the pool status
         state.update_identity_pool(identity_pool.to_owned());
-        Ok(Some(identity.clone()))
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(Ok(locked)),
+        }
     }
 
     /// Reads the identity password from the `Secret` referenced by the pool
@@ -313,14 +390,18 @@ impl IdentityClaim {
         }
     }
 
-    /// Creates the `Secret` with the files that the requester mounts: `.hopr.id` and `.env-hoprd`
-    async fn create_secret(&self, client: &Client, identity: &IdentityHoprd, password: &str) -> Result<(), Error> {
-        let identity_file = general_purpose::STANDARD
-            .decode(identity.spec.identity_file.trim())
-            .map_err(|e| Error::IdentityIssue(format!("The identity file of {} is not valid base64: {e}", identity.name_any())))?;
+    /// Creates the `Secret` with the single `identities.json` entry that the requester mounts
+    async fn create_secret(&self, client: &Client, identities: &[IdentityHoprd], password: &str) -> Result<(), Error> {
+        for identity in identities {
+            general_purpose::STANDARD
+                .decode(identity.spec.identity_file.trim())
+                .map_err(|e| Error::IdentityIssue(format!("The identity file of {} is not valid base64: {e}", identity.name_any())))?;
+        }
         let mut data: BTreeMap<String, ByteString> = BTreeMap::new();
-        data.insert(constants::IDENTITY_CLAIM_SECRET_IDENTITY_FILE.to_owned(), ByteString(identity_file));
-        data.insert(constants::IDENTITY_CLAIM_SECRET_ENV_FILE.to_owned(), ByteString(env_file_content(password, identity).into_bytes()));
+        data.insert(
+            constants::IDENTITY_CLAIM_SECRET_IDENTITIES_FILE.to_owned(),
+            ByteString(identities_file_content(password, identities).into_bytes()),
+        );
         let mut labels = utils::common_lables(self.name_any(), None, None);
         labels.insert(constants::LABEL_KUBERNETES_IDENTITY_POOL.to_owned(), self.spec.identity_pool_name.clone());
         let secret = Secret {
@@ -348,7 +429,7 @@ impl IdentityClaim {
             .as_ref()
             .is_some_and(|status| status.phase == IdentityClaimPhaseEnum::Pending && status.message.as_deref() == Some(message.as_str()));
         if !already_reported {
-            self.update_status(context_data.client.clone(), IdentityClaimPhaseEnum::Pending, None, None, None, Some(message))
+            self.update_status(context_data.client.clone(), IdentityClaimPhaseEnum::Pending, vec![], None, None, Some(message))
                 .await?;
         }
         Ok(())
@@ -357,14 +438,14 @@ impl IdentityClaim {
     async fn fail(&self, context_data: &Arc<ContextData>, message: String) -> Result<(), Error> {
         error!("IdentityClaim {} is invalid: {message}", self.name_any());
         context_data.send_event(self, IdentityClaimEventEnum::Failed, Some(message.clone())).await;
-        self.update_status(context_data.client.clone(), IdentityClaimPhaseEnum::Failed, None, None, None, Some(message)).await
+        self.update_status(context_data.client.clone(), IdentityClaimPhaseEnum::Failed, vec![], None, None, Some(message)).await
     }
 
     pub async fn update_status(
         &self,
         client: Client,
         phase: IdentityClaimPhaseEnum,
-        identity_name: Option<String>,
+        identity_names: Vec<String>,
         secret_name: Option<String>,
         expires_at: Option<String>,
         message: Option<String>,
@@ -373,7 +454,7 @@ impl IdentityClaim {
         let status = IdentityClaimStatus {
             phase,
             observed_generation: self.metadata.generation.unwrap_or(0),
-            identity_name,
+            identity_names,
             secret_name,
             expires_at,
             message,
@@ -426,20 +507,64 @@ mod tests {
         assert!(claim.holder_name().contains('/'));
     }
 
-    #[test]
-    fn env_file_has_the_three_variables() {
-        let identity = IdentityHoprd {
+    fn identity(name: &str, file: &str) -> IdentityHoprd {
+        IdentityHoprd {
+            metadata: ObjectMeta {
+                name: Some(name.to_owned()),
+                ..ObjectMeta::default()
+            },
             spec: IdentityHoprdSpec {
-                safe_address: "0xsafe".to_owned(),
-                module_address: "0xmodule".to_owned(),
+                identity_file: file.to_owned(),
+                node_address: format!("0xnode-{name}"),
+                safe_address: format!("0xsafe-{name}"),
+                module_address: format!("0xmodule-{name}"),
                 ..IdentityHoprdSpec::default()
             },
             ..IdentityHoprd::default()
+        }
+    }
+
+    #[test]
+    fn identities_file_has_one_node_per_identity() {
+        let identities = [identity("pool-1", "QUJD\n"), identity("pool-2", "REVG")];
+        let json: serde_json::Value = serde_json::from_str(&identities_file_content("secret", &identities)).expect("it is valid JSON");
+        let nodes = json["nodes"].as_array().expect("nodes is an array");
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(json.as_object().map(|object| object.len()), Some(1));
+        // The name is both a field of the node and the OTEL_SERVICE_NAME variable
+        assert_eq!(nodes[0]["name"], "pool-1");
+        assert_eq!(nodes[1]["name"], "pool-2");
+        // The identity file is kept in base64, without surrounding whitespace
+        assert_eq!(nodes[0]["identity_file"], "QUJD");
+        // The variables are a base64 encoded env file, ready to be used once decoded
+        let decode = |node: &serde_json::Value| {
+            String::from_utf8(general_purpose::STANDARD.decode(node["env_vars"].as_str().expect("env_vars is a string")).expect("env_vars is base64")).expect("env_vars is text")
         };
         assert_eq!(
-            env_file_content("secret", &identity),
-            "HOPRD_PASSWORD=secret\nHOPRD_SAFE_ADDRESS=0xsafe\nHOPRD_MODULE_ADDRESS=0xmodule\n"
+            decode(&nodes[0]),
+            "HOPRD_PASSWORD=secret\nHOPRD_NODE_ADDRESS=0xnode-pool-1\nHOPRD_SAFE_ADDRESS=0xsafe-pool-1\nHOPRD_MODULE_ADDRESS=0xmodule-pool-1\nOTEL_SERVICE_NAME=pool-1\n"
         );
+        assert_eq!(
+            decode(&nodes[1]),
+            "HOPRD_PASSWORD=secret\nHOPRD_NODE_ADDRESS=0xnode-pool-2\nHOPRD_SAFE_ADDRESS=0xsafe-pool-2\nHOPRD_MODULE_ADDRESS=0xmodule-pool-2\nOTEL_SERVICE_NAME=pool-2\n"
+        );
+        // The variables are only inside env_vars
+        assert!(nodes[0].get("password").is_none() && nodes[0].get("safe_address").is_none() && nodes[0].get("node_address").is_none());
+    }
+
+    #[test]
+    fn amount_is_between_one_and_the_maximum() {
+        assert_eq!(validate_amount(1, 10), Ok(1));
+        assert_eq!(validate_amount(10, 10), Ok(10));
+        assert!(validate_amount(0, 10).is_err());
+        assert!(validate_amount(11, 10).is_err());
+    }
+
+    #[test]
+    fn amount_defaults_to_one() {
+        let spec: IdentityClaimSpec = serde_json::from_str(r#"{"identityPoolName":"pool","lifetime":"1h"}"#).expect("the spec is parseable");
+        assert_eq!(spec.amount, 1);
+        assert_eq!(IdentityClaimStatus::default().identity_names, Vec::<String>::new());
     }
 
     #[test]

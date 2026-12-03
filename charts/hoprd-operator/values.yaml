@@ -149,6 +149,10 @@ hoprdOperator:
     ##
     maxLifetimeHours: 48
 
+    ## @param hoprdOperator.identityClaim.maxAmount Maximum amount of identities that a single IdentityClaim can request
+    ##
+    maxAmount: 30
+
   persistence:
     ## @param hoprdOperator.persistence.size Size of the persistence Volume
     ##

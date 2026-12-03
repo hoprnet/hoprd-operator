@@ -26,9 +26,13 @@ spec:
         jsonPath: .spec.identityPoolName
         name: Pool
         type: string
-      - description: Bound identity
-        jsonPath: .status.identityName
-        name: Identity
+      - description: Amount of identities claimed
+        jsonPath: .spec.amount
+        name: Amount
+        type: integer
+      - description: Bound identities
+        jsonPath: .status.identityNames
+        name: Identities
         type: string
       - description: Expiration of the claim
         jsonPath: .status.expiresAt
@@ -50,6 +54,11 @@ spec:
                 identityPoolName:
                   description: Name of the Identity Pool, in the same namespace, to claim the identity from
                   type: string
+                amount:
+                  default: 1
+                  description: How many identities are claimed at once. They are all bound together or none is. It cannot exceed the maximum configured in the operator
+                  minimum: 1
+                  type: integer
                 lifetime:
                   description: How long the claim lives. A positive integer followed by s, m, h or d (e.g. 48h). It cannot exceed the maximum configured in the operator
                   pattern: '^[1-9][0-9]*[smhd]$'
@@ -71,12 +80,13 @@ spec:
                 observedGeneration:
                   type: integer
                   format: int64
-                identityName:
-                  description: Name of the IdentityHoprd bound to the claim
-                  nullable: true
-                  type: string
+                identityNames:
+                  description: Names of the IdentityHoprd resources bound to the claim
+                  items:
+                    type: string
+                  type: array
                 secretName:
-                  description: Name of the Secret holding the .hopr.id and .env-hoprd files
+                  description: Name of the Secret holding the identities.json entry
                   nullable: true
                   type: string
                 expiresAt:

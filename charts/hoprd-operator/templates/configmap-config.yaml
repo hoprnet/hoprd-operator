@@ -39,6 +39,7 @@ data:
       storage_class_name:  {{ .Values.hoprdOperator.persistence.storageClassName | quote }}
     identity_claim:
       max_lifetime_hours: {{ .Values.hoprdOperator.identityClaim.maxLifetimeHours }}
+      max_amount: {{ .Values.hoprdOperator.identityClaim.maxAmount }}
     webhook:
       crt_file: /tls/tls.crt
       key_file: /tls/tls.key

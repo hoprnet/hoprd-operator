@@ -13,9 +13,8 @@ pub const IDENTITY_POOL_IDENTITY_PASSWORD_REF_KEY: &str = "IDENTITY_PASSWORD";
 // Identity claims
 /// Prefix of the holder name stored in `IdentityHoprd.status.hoprdNodeName` while a claim holds the identity
 pub const IDENTITY_CLAIM_HOLDER_PREFIX: &str = "claim/";
-/// Keys of the `Secret` created for a bound claim, meant to be mounted as a folder
-pub const IDENTITY_CLAIM_SECRET_IDENTITY_FILE: &str = ".hopr.id";
-pub const IDENTITY_CLAIM_SECRET_ENV_FILE: &str = ".env-hoprd";
+/// Single key of the `Secret` created for a bound claim: a JSON with one element per identity under `nodes`
+pub const IDENTITY_CLAIM_SECRET_IDENTITIES_FILE: &str = "identities.json";
 
 // Annotations
 pub const ANNOTATION_LAST_CONFIGURATION: &str = "kubectl.kubernetes.io/last-applied-configuration";
@@ -45,6 +44,7 @@ pub const ALPINE_IMAGE: &str = "alpine:latest";
 pub const HOPRD_IDENTITY_FILE: &str = "HOPRD_IDENTITY_FILE";
 pub const HOPRD_CONFIGURATION: &str = "HOPRD_CONFIGURATION";
 pub const HOPRD_PASSWORD: &str = "HOPRD_PASSWORD";
+pub const HOPRD_NODE_ADDRESS: &str = "HOPRD_NODE_ADDRESS";
 pub const HOPRD_SAFE_ADDRESS: &str = "HOPRD_SAFE_ADDRESS";
 pub const HOPRD_MODULE_ADDRESS: &str = "HOPRD_MODULE_ADDRESS";
 pub const HOPRD_HOST: &str = "HOPRD_HOST";

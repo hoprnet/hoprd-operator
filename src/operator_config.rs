@@ -23,6 +23,13 @@ pub struct IdentityClaimConfig {
     /// Maximum lifetime, in hours, that a claim can request
     #[serde(default = "default_claim_max_lifetime_hours")]
     pub max_lifetime_hours: u64,
+    /// Maximum amount of identities that a single claim can request
+    #[serde(default = "default_claim_max_amount")]
+    pub max_amount: u32,
+}
+
+fn default_claim_max_amount() -> u32 {
+    1
 }
 
 fn default_claim_max_lifetime_hours() -> u64 {
@@ -33,6 +40,7 @@ impl Default for IdentityClaimConfig {
     fn default() -> Self {
         Self {
             max_lifetime_hours: default_claim_max_lifetime_hours(),
+            max_amount: default_claim_max_amount(),
         }
     }
 }
@@ -164,6 +172,7 @@ mod tests {
     #[test]
     fn claim_max_lifetime_defaults_to_48_hours() {
         assert_eq!(IdentityClaimConfig::default().max_lifetime_hours, 48);
+        assert_eq!(IdentityClaimConfig::default().max_amount, 1);
         let config: IdentityClaimConfig = serde_yml::from_str("{}").expect("the config is parseable");
         assert_eq!(config.max_lifetime_hours, 48);
         let config: IdentityClaimConfig = serde_yml::from_str("max_lifetime_hours: 12").expect("the config is parseable");
