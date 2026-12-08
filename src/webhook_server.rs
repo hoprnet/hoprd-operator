@@ -2,7 +2,7 @@ use crate::operator_config::WebhookConfig;
 use anyhow::Error;
 use axum::{response::IntoResponse, routing::post, Json, Router};
 use axum_server::tls_rustls::{bind_rustls, RustlsConfig};
-use rustls::crypto::ring::default_provider;
+use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::{pki_types::PrivateKeyDer, ServerConfig};
 use rustls_pemfile::{certs, pkcs8_private_keys};
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ async fn wait_for_webhook_ready() -> Result<(), String> {
 }
 
 fn load_rustls_config(cert_path: &str, key_path: &str) -> Result<ServerConfig, Error> {
-    // Install the ring crypto provider globally
+    // Install the aws-lc-rs crypto provider globally
     // Fails only if a provider is already installed, which is harmless
     let _ = default_provider().install_default();
 
