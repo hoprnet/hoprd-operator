@@ -4,7 +4,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use kube::Client;
-use rustls::crypto::ring;
+use rustls::crypto::aws_lc_rs;
 use std::{env, sync::Arc};
 
 mod certificate;
@@ -85,7 +85,9 @@ async fn load_operator_config() -> Result<OperatorConfig, String> {
 async fn start_controllers(operator_config: operator_config::OperatorConfig) -> Result<()> {
     // ⭐ 4. Initialize Kubernetes client and context data
     info!("Initializing Context Data...");
-    ring::default_provider().install_default().map_err(|_| anyhow!("failed to install rustls ring CryptoProvider"))?;
+    aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| anyhow!("failed to install rustls aws-lc-rs CryptoProvider"))?;
     let client: Client = Client::try_default().await.context("Failed to create kube Client")?;
     let (context_data, deployment_writer, cron_job_faucet_writer) = ContextData::new(client.clone(), operator_config).await;
     let context_data: Arc<ContextData> = Arc::new(context_data);
