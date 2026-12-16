@@ -16,6 +16,17 @@ pub const IDENTITY_CLAIM_HOLDER_PREFIX: &str = "claim/";
 /// Single key of the `Secret` created for a bound claim: a JSON with one element per identity under `nodes`
 pub const IDENTITY_CLAIM_SECRET_IDENTITIES_FILE: &str = "identities.json";
 
+// Gnosis VPN clients
+/// Prefix of the holder name stored in `IdentityHoprd.status.hoprdNodeName` while a `GnosisVPNClient` holds the identity.
+/// It contains a `/`, which a Hoprd node name can never have, so it cannot collide with a node
+pub const GNOSIS_VPN_CLIENT_HOLDER_PREFIX: &str = "gvpn-client/";
+/// Value of the `app.kubernetes.io/component` label of the resources of a `GnosisVPNClient`
+pub const GNOSIS_VPN_CLIENT_COMPONENT: &str = "gnosis-vpn-client";
+/// Seconds the guest has to finish the installation and get its exit nodes before the client is marked as `Failed`
+pub const GNOSIS_VPN_INSTALL_TIMEOUT_SECONDS: i64 = 900;
+/// User of the guest that runs the Gnosis VPN client. The client refuses to run as root
+pub const GNOSIS_VPN_GUEST_USER: &str = "ubuntu";
+
 // Annotations
 pub const ANNOTATION_LAST_CONFIGURATION: &str = "kubectl.kubernetes.io/last-applied-configuration";
 pub const ANNOTATION_IDENTITY_POOL_DELETION_ACCOUNTED: &str = "hoprds.hoprnet.org/identity-pool-deletion-accounted";

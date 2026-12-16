@@ -1,0 +1,131 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: gnosisvpnclients.hoprnet.org
+spec:
+  group: hoprnet.org
+  names:
+    kind: GnosisVPNClient
+    plural: gnosisvpnclients
+    singular: gnosisvpnclient
+    shortNames:
+      - gvpnclient
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+      - description: Phase of the client
+        jsonPath: .status.phase
+        name: Phase
+        type: string
+      - description: Identity pool name
+        jsonPath: .spec.identityPoolName
+        name: Pool
+        type: string
+      - description: Identity name
+        jsonPath: .spec.identityName
+        name: Identity
+        type: string
+      - description: Version of the Gnosis VPN client package
+        jsonPath: .spec.version
+        name: Version
+        type: string
+      - description: Creation timestamp
+        jsonPath: .metadata.creationTimestamp
+        name: Age
+        type: date
+      schema:
+        openAPIV3Schema:
+          description: A KubeVirt virtual machine running the Gnosis VPN client with an identity locked from an IdentityPool
+          properties:
+            spec:
+              properties:
+                identityPoolName:
+                  description: Name of the Identity Pool, in the same namespace, the identity is locked from. It also sets the network of the client
+                  type: string
+                identityName:
+                  description: Name of the IdentityHoprd of the pool that the client runs with
+                  type: string
+                version:
+                  description: Version of the Gnosis VPN client package. `snapshot`, `experimental`, a release such as 1.3.0 or a published pre-release build such as 1.4.2+commit.1234f3e or 1.4.2+pr.1234 (`-` is accepted instead of `+`)
+                  pattern: '^[A-Za-z0-9._+-]+$'
+                  type: string
+                blokliUrl:
+                  description: URL of blokli (GNOSISVPN_HOPR_BLOKLI_URL). The default of the operator configuration is used when it is not set
+                  pattern: '^https?://[A-Za-z0-9:/._-]+$'
+                  type: string
+                logLevel:
+                  description: RUST_LOG of the client. Defaults to info
+                  pattern: '^[A-Za-z0-9,=_:]+$'
+                  type: string
+                clientMemoryMax:
+                  description: Memory limit (systemd MemoryMax) of the Gnosis VPN client service inside the guest, e.g. 2G. No limit when it is not set
+                  pattern: '^[A-Za-z0-9]+$'
+                  type: string
+                vm:
+                  description: Size and image of the virtual machine
+                  properties:
+                    cpuCores:
+                      description: Virtual CPU cores. Defaults to 2
+                      minimum: 1
+                      type: integer
+                    memory:
+                      description: Memory of the guest. Defaults to 4Gi
+                      pattern: '^[0-9]+(Mi|Gi)$'
+                      type: string
+                    image:
+                      description: containerDisk image of the guest, an Ubuntu cloud image. The default of the operator configuration is used when it is not set
+                      type: string
+                  type: object
+                ingressPorts:
+                  description: Ports that accept ingress traffic from anywhere, which the VPN traffic needs. Nothing can connect to the VM when it is not set
+                  items:
+                    properties:
+                      protocol:
+                        enum:
+                        - TCP
+                        - UDP
+                        type: string
+                      port:
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                    required:
+                    - protocol
+                    - port
+                    type: object
+                  type: array
+              required:
+              - identityPoolName
+              - identityName
+              - version
+              type: object
+            status:
+              properties:
+                phase:
+                  description: Phase of the client
+                  enum:
+                  - Initializing
+                  - Installing
+                  - Ready
+                  - Failed
+                  - Deleting
+                  type: string
+                observedGeneration:
+                  type: integer
+                  format: int64
+                message:
+                  description: Why the client is not ready, or why it has failed
+                  nullable: true
+                  type: string
+              required:
+              - phase
+              - observedGeneration
+              type: object
+          required:
+          - spec
+          type: object

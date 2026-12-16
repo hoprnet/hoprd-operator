@@ -330,6 +330,20 @@ impl IdentityPool {
         }
     }
 
+    /// Reads the password of the identities of the pool from the `Secret` that the pool references
+    pub async fn read_password(&self, client: Client) -> Result<String, Error> {
+        let api: Api<Secret> = Api::namespaced(client, &self.require_namespace()?);
+        let secret = api
+            .get_opt(&self.spec.secret_name)
+            .await?
+            .ok_or_else(|| Error::IdentityIssue(format!("Secret {} of IdentityPool {} not found", self.spec.secret_name, self.name_any())))?;
+        let password = secret
+            .data
+            .and_then(|data| data.get(constants::IDENTITY_POOL_IDENTITY_PASSWORD_REF_KEY).cloned())
+            .ok_or_else(|| Error::IdentityIssue(format!("Secret {} has no {} key", self.spec.secret_name, constants::IDENTITY_POOL_IDENTITY_PASSWORD_REF_KEY)))?;
+        String::from_utf8(password.0).map_err(|_| Error::IdentityIssue("The identity password is not valid UTF-8".to_owned()))
+    }
+
     async fn check_wallet(&self, client: Client) -> Result<bool, Error> {
         let api: Api<Secret> = Api::namespaced(client, &self.require_namespace()?);
         if let Some(wallet) = api.get_opt(&self.spec.secret_name).await? {

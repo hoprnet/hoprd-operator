@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Readiness check of the Gnosis VPN client guest. The operator runs it through the QEMU guest agent, as root.
+# Exit 0 when the installation is finished, the client is running and it reports at least one exit node.
+# Any other exit code means "not ready yet" and the reason is printed to stderr.
+set -euo pipefail
+
+STATE_DIR=/var/lib/gnosisvpn
+
+# GNOSISVPN_USER: the user that runs the client
+# shellcheck source=/dev/null
+source /etc/gnosisvpn/install.env
+
+if [ -f "$STATE_DIR/install.failed" ]; then
+    echo "install failed" >&2
+    exit 3
+fi
+if [ ! -f "$STATE_DIR/install.done" ]; then
+    echo "install not finished" >&2
+    exit 1
+fi
+
+# The client refuses to run as root, so its CLI is asked as its own user.
+if ! status_json="$(runuser -u "${GNOSISVPN_USER}" -- gnosis_vpn-ctl -o json status)"; then
+    echo "gnosis_vpn-ctl status failed" >&2
+    exit 1
+fi
+
+if echo "${status_json}" | jq -e '.data.run_mode.type == "running" and .data.run_mode.hopr_status.type == "running" and ((.data.destinations // []) | length > 0)' > /dev/null; then
+    echo "${status_json}" | jq -c '{run_mode: .data.run_mode.type, hopr_status: .data.run_mode.hopr_status.type, exit_nodes: (.data.destinations | length)}'
+    exit 0
+fi
+echo "client not ready: $(echo "${status_json}" | jq -c '{run_mode: .data.run_mode.type, hopr_status: .data.run_mode.hopr_status.type, exit_nodes: ((.data.destinations // []) | length)}')" >&2
+exit 1

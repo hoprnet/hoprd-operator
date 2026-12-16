@@ -1,0 +1,26 @@
+## @section Identity pool
+##
+
+## @param network Network of the identity pool, e.g. rotsee, dufour, piz-palu-prod
+network: ""
+
+## @param identityPassword Password of all the identities of the pool. Required
+identityPassword: ""
+
+funding:
+  ## @param funding.enabled Enable the auto-funding of the identities
+  enabled: false
+  ## @param funding.deployerPrivateKey Private key of the wallet that funds the identities
+  deployerPrivateKey: ""
+  ## @param funding.schedule Cron schedule of the auto-funding job
+  schedule: 0 1 * * 1
+  ## @param funding.nativeAmount xDai to fund each identity with
+  nativeAmount: 0.01
+
+## @param identities Identities of the pool, by name. Each one has identityFile, nodeAddress, safeAddress and moduleAddress
+identities: {}
+# piz-palu-prod-node-1:
+#   identityFile: <base64 of the .hopr-id file>
+#   nodeAddress: "0x..."
+#   safeAddress: "0x..."
+#   moduleAddress: "0x..."

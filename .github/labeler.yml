@@ -12,6 +12,9 @@ docker:
 helm-chart-cluster:
   - changed-files:
       - any-glob-to-any-file: charts/cluster-hoprd/**
+helm-chart-identity-pool:
+  - changed-files:
+      - any-glob-to-any-file: charts/identity-pool/**
 helm-chart-crds:
   - changed-files:
       - any-glob-to-any-file: charts/hoprd-crds/**

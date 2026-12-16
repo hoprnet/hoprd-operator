@@ -55,6 +55,10 @@ pub enum Error {
     #[error("Wait error: {0}")]
     WaitError(#[from] kube::runtime::wait::Error),
 
+    /// The QEMU guest agent of a GnosisVPNClient virtual machine failed or gave an unexpected answer
+    #[error("Guest agent error: {0}")]
+    GuestAgentError(String),
+
     /// A field that the operator needs is not present in the resource or in the cluster object
     #[error("Missing required field: {0}")]
     MissingField(String),

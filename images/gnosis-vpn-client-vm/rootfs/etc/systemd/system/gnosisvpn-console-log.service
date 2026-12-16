@@ -1,0 +1,11 @@
+[Unit]
+Description=Forward the Gnosis VPN client log to the serial console
+
+[Service]
+# The client writes its log to a file; the serial console is what KubeVirt exposes as the logs of the virt-launcher pod.
+ExecStart=/bin/sh -c 'exec tail -n +1 -F /var/log/gnosisvpn/gnosisvpn.log > /dev/ttyS0 2>/dev/null'
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

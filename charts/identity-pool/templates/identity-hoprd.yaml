@@ -1,0 +1,19 @@
+{{- $name := include "identity-pool.name" . }}
+{{- $namespace := .Release.Namespace }}
+{{- range $identityName, $identity := .Values.identities }}
+---
+apiVersion: hoprnet.org/v1alpha3
+kind: IdentityHoprd
+metadata:
+  name: {{ $identityName }}
+  namespace: {{ $namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  identityPoolName: {{ $name }}
+  identityFile: {{ required (printf "identities.%s.identityFile is required" $identityName) $identity.identityFile | quote }}
+  nodeAddress: {{ required (printf "identities.%s.nodeAddress is required" $identityName) $identity.nodeAddress | quote }}
+  safeAddress: {{ required (printf "identities.%s.safeAddress is required" $identityName) $identity.safeAddress | quote }}
+  moduleAddress: {{ required (printf "identities.%s.moduleAddress is required" $identityName) $identity.moduleAddress | quote }}
+{{- end }}
