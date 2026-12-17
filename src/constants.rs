@@ -24,6 +24,10 @@ pub const GNOSIS_VPN_CLIENT_HOLDER_PREFIX: &str = "gvpn-client/";
 pub const GNOSIS_VPN_CLIENT_COMPONENT: &str = "gnosis-vpn-client";
 /// Seconds the guest has to finish the installation and get its exit nodes before the client is marked as `Failed`
 pub const GNOSIS_VPN_INSTALL_TIMEOUT_SECONDS: i64 = 900;
+/// Label of the `GnosisVPNClient`s of a `GnosisVPNTestRun`, with the name of the run as value
+pub const LABEL_TEST_RUN: &str = "hoprnet.org/test-run";
+/// Extra seconds that a run is given on top of the install, warmup and script limits before it is failed
+pub const GNOSIS_VPN_TEST_RUN_MARGIN_SECONDS: i64 = 300;
 /// User of the guest that runs the Gnosis VPN client. The client refuses to run as root
 pub const GNOSIS_VPN_GUEST_USER: &str = "ubuntu";
 

@@ -155,6 +155,9 @@ rules:
   - identityclaims/status
   - gnosisvpnclients
   - gnosisvpnclients/status
+  - gnosisvpntestscenarios
+  - gnosisvpntestruns
+  - gnosisvpntestruns/status
   - clusterhoprds
   - clusterhoprds/status
   - hoprds

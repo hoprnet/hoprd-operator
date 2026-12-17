@@ -4,8 +4,8 @@
 # The disk is the stock Ubuntu cloud image with:
 #   - a 20G virtual size (the stock image is ~3.5 GB, too small for the gnosisvpn package and its dependencies). The guest grows its
 #     root partition and filesystem on first boot (cloud-init growpart); the file is sparse, so the image stays small
-#   - the contents of rootfs/ copied in: the install and readiness scripts and the systemd units (see rootfs/)
-#   - qemu-guest-agent (the operator talks to the guest through it), jq, curl, nftables and iproute2 installed
+#   - the contents of rootfs/ copied in: /opt/gnosisvpn/gvpn-vm, the single entrypoint of the guest (download, install, warmup, checkout, test)
+#   - qemu-guest-agent (the operator talks to the guest through it), git, jq, curl, nftables and iproute2 installed
 # The operator only provides the data of each client at boot (cloud-init): the installation inputs and the identity.
 #
 # Building needs libguestfs, which boots a small appliance with QEMU. It works without KVM, but slowly (minutes).
@@ -42,12 +42,11 @@ COPY rootfs/ /build/rootfs/
 # Files are copied before the commands that use them.
 RUN set -eux; \
     virt-customize -a disk.qcow2 --network \
-      --install qemu-guest-agent,jq,curl,ca-certificates,iproute2,nftables \
+      --install qemu-guest-agent,git,jq,curl,ca-certificates,iproute2,nftables \
       --copy-in /build/rootfs/etc:/ \
       --copy-in /build/rootfs/opt:/ \
-      --copy-in /build/rootfs/usr:/ \
-      --run-command 'chmod 0755 /opt/gnosisvpn/install-tools.sh /usr/local/bin/gnosis_vpn-ready' \
-      --run-command 'systemctl enable qemu-guest-agent.service gnosisvpn-console-log.service' \
+      --run-command 'chmod 0755 /opt/gnosisvpn/gvpn-vm' \
+      --run-command 'systemctl enable qemu-guest-agent.service' \
       --run-command 'systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service update-notifier-download.timer update-notifier-motd.timer update-notifier-download.service update-notifier-motd.service' \
       --run-command 'apt-get clean && rm -rf /var/lib/apt/lists/*' \
       --truncate /etc/machine-id; \

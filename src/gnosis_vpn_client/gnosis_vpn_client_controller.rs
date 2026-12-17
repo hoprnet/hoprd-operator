@@ -143,6 +143,7 @@ mod tests {
                 phase,
                 observed_generation,
                 message: None,
+                identity_name: None,
             }),
             ..GnosisVPNClient::default()
         }

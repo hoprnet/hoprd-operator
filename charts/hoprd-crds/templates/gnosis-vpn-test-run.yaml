@@ -1,0 +1,171 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: gnosisvpntestruns.hoprnet.org
+spec:
+  group: hoprnet.org
+  names:
+    kind: GnosisVPNTestRun
+    plural: gnosisvpntestruns
+    singular: gnosisvpntestrun
+    shortNames:
+      - gvpntestrun
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+      - description: Phase of the run
+        jsonPath: .status.phase
+        name: Phase
+        type: string
+      - description: Scenario that the run executes
+        jsonPath: .spec.scenarioName
+        name: Scenario
+        type: string
+      - description: Branch, tag or commit that the run executes
+        jsonPath: .spec.testSpec.ref
+        name: Ref
+        type: string
+      - description: Clients (virtual machines) of the run
+        jsonPath: .spec.client.replicas
+        name: Replicas
+        type: integer
+      - description: Why the run waits or failed
+        jsonPath: .status.message
+        name: Message
+        priority: 1
+        type: string
+      - description: Start of the run
+        jsonPath: .status.startTime
+        name: Started
+        type: date
+      - description: End of the run
+        jsonPath: .status.completionTime
+        name: Completed
+        priority: 1
+        type: date
+      - description: Creation timestamp
+        jsonPath: .metadata.creationTimestamp
+        name: Age
+        type: date
+      schema:
+        openAPIV3Schema:
+          description: One execution of a GnosisVPNTestScenario. Whoever may create it may run that scenario, and nothing else
+          properties:
+            spec:
+              x-kubernetes-validations:
+              - rule: self == oldSelf
+                message: The spec of a GnosisVPNTestRun is immutable
+              properties:
+                scenarioName:
+                  description: Name of the GnosisVPNTestScenario, in the same namespace, that this run executes
+                  type: string
+                testSpec:
+                  description: 'What this run sets of the test: the revision of the repository, and optionally its arguments and time limit'
+                  properties:
+                    ref:
+                      description: Branch, tag or commit of the repository of the scenario that this run executes
+                      maxLength: 200
+                      pattern: '^[A-Za-z0-9._+/][A-Za-z0-9._+/-]*$'
+                      type: string
+                    args:
+                      description: Arguments added after those of the scenario
+                      items:
+                        maxLength: 1024
+                        type: string
+                      maxItems: 64
+                      type: array
+                    timeoutSeconds:
+                      description: Time limit of the command, in seconds, instead of the one of the scenario
+                      maximum: 86400
+                      minimum: 1
+                      type: integer
+                  required:
+                  - ref
+                  type: object
+                client:
+                  description: 'What this run sets of the clients: the version of the Gnosis VPN client, and how many there are'
+                  properties:
+                    version:
+                      description: Version of the Gnosis VPN client package. `snapshot`, `experimental`, a release such as 1.3.0 or a published pre-release build such as 1.4.2+commit.1234f3e
+                      maxLength: 100
+                      pattern: '^[A-Za-z0-9._+-]+$'
+                      type: string
+                    replicas:
+                      description: How many clients (virtual machines) the run uses, each with its own identity picked by the operator. Defaults to 1
+                      maximum: 50
+                      minimum: 1
+                      type: integer
+                  required:
+                  - version
+                  type: object
+              required:
+              - scenarioName
+              - testSpec
+              - client
+              type: object
+            status:
+              properties:
+                phase:
+                  description: Phase of the run
+                  enum:
+                  - Pending
+                  - Provisioning
+                  - Running
+                  - Succeeded
+                  - Failed
+                  type: string
+                observedGeneration:
+                  type: integer
+                  format: int64
+                message:
+                  description: Why the run waits, or why it has failed
+                  nullable: true
+                  type: string
+                identityPoolName:
+                  description: Name of the IdentityPool of the scenario, set when the run starts provisioning
+                  nullable: true
+                  type: string
+                clients:
+                  description: One entry per replica
+                  items:
+                    properties:
+                      name:
+                        description: Name of the GnosisVPNClient
+                        type: string
+                      identityName:
+                        description: Name of the IdentityHoprd it runs with, once the client has locked it
+                        nullable: true
+                        type: string
+                      phase:
+                        description: 'Phase of the guest: downloading, installing-dependencies, installing, warming-up, checking-out, testing, succeeded or failed'
+                        nullable: true
+                        type: string
+                      exitCode:
+                        description: Exit code of the test command in this client. Not set while it runs
+                        nullable: true
+                        type: integer
+                        format: int64
+                    required:
+                    - name
+                    type: object
+                  type: array
+                startTime:
+                  description: Moment (RFC 3339) the run started
+                  nullable: true
+                  type: string
+                completionTime:
+                  description: Moment (RFC 3339) the run ended
+                  nullable: true
+                  type: string
+              required:
+              - phase
+              - observedGeneration
+              type: object
+          required:
+          - spec
+          type: object

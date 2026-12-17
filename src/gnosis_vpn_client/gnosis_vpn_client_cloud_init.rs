@@ -1,12 +1,20 @@
 use crate::constants;
+use crate::gnosis_vpn_test::gnosis_vpn_test_scenario_resource::{validate_args, validate_command, validate_git_ref, validate_repository};
 use crate::model::Error;
 use serde_json::{json, Value};
 
-/// Path of the readiness script in the guest. It is baked in the VM image (images/gnosis-vpn-client-vm)
-pub const READY_SCRIPT_PATH: &str = "/usr/local/bin/gnosis_vpn-ready";
-/// Unit baked in the VM image that runs the installation of the package. The operator starts it once the inputs are written
-const INSTALL_UNIT: &str = "gnosisvpn-install.service";
-const INSTALL_ENV_PATH: &str = "/etc/gnosisvpn/install.env";
+/// Single entrypoint of the guest, baked in the VM image (images/gnosis-vpn-client-vm): `run`, `ready` and `status`
+pub const GVPN_VM_PATH: &str = "/opt/gnosisvpn/gvpn-vm";
+/// Inputs of the entrypoint, written by the user-data: the installation and, when the client has a test, the test
+pub const VM_ENV_PATH: &str = "/etc/gnosisvpn/vm.env";
+/// Starts the entrypoint as a transient systemd unit instead of running it in the `runcmd` itself. Why:
+/// - cloud-init finishes in seconds. A direct call keeps `cloud-final.service` (and `cloud-init status --wait`) busy for the whole install and test, up to hours
+/// - the run has its own cgroup, so it and its children (the log forwarder) do not depend on the lifetime of the cloud-init stage
+/// - `systemctl status gvpn-vm` and `journalctl -u gvpn-vm` show the run, and the output goes to the serial console (the log of the virt-launcher pod)
+/// - the image needs no unit file: the whole behaviour is in `gvpn-vm`
+///
+/// `--no-block` is needed because the unit is ordered after `cloud-final.service`, the stage that this command belongs to
+const START_COMMAND: &str = "systemd-run --no-block --unit=gvpn-vm --property=After=cloud-final.service --property=After=network-online.target --property=Wants=network-online.target --property=StandardOutput=journal+console --property=StandardError=inherit /opt/gnosisvpn/gvpn-vm run";
 
 /// Everything the guest needs to install the Gnosis VPN client and to run it with the identity
 pub struct CloudInitParams<'a> {
@@ -20,6 +28,28 @@ pub struct CloudInitParams<'a> {
     /// Content of the `.hopr-id` file of the identity, base64 encoded as it is stored in the `IdentityHoprd`
     pub identity_file: &'a str,
     pub identity_password: &'a str,
+    /// A test to clone into the guest. The operator starts it later
+    pub test: Option<TestParams<'a>>,
+}
+
+/// The test that a client carries: a command of a git repository, cloned and run by the entrypoint
+pub struct TestParams<'a> {
+    pub repository: &'a str,
+    /// Branch, tag or commit
+    pub git_ref: &'a str,
+    /// The first element is an executable of the repository (a path with a `/`) or a command of the guest, such as `nix`. The rest are its arguments
+    pub command: &'a [String],
+    pub args: &'a [String],
+    pub timeout_seconds: u64,
+    /// Seconds to wait after the installation, before the test starts
+    pub warmup_seconds: u32,
+    /// Extra variables of the command, such as `GVPN_CLIENT_INDEX`: name and value
+    pub env: &'a [(String, String)],
+}
+
+/// `value` as one word of bash: in single quotes, and a quote inside closes them, is escaped and opens them again
+pub fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 /// Rejects the values that cannot be safely written to the guest. They end up in an env file that is sourced by bash
@@ -44,13 +74,50 @@ pub fn validate_params(params: &CloudInitParams) -> Result<(), Error> {
     if let Some(client_memory_max) = params.client_memory_max {
         validate_param("clientMemoryMax", client_memory_max, "")?;
     }
+    if let Some(test) = &params.test {
+        validate_test(test)?;
+    }
     if params.identity_file.is_empty() || !params.identity_file.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)) {
         return Err(Error::IdentityIssue("The identity file is empty or is not base64".to_owned()));
     }
     Ok(())
 }
 
-/// Inputs of `install-tools.sh`, as `KEY='value'` lines. The values are validated, so the quotes cannot be broken
+fn validate_test(test: &TestParams) -> Result<(), Error> {
+    validate_repository(test.repository)?;
+    validate_git_ref(test.git_ref)?;
+    validate_command(test.command)?;
+    validate_args(test.args)?;
+    for (name, value) in test.env {
+        let valid_name = name.starts_with(|c: char| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !valid_name {
+            return Err(Error::UserInputError(format!("Invalid test environment variable name '{name}': capital letters, digits and '_'")));
+        }
+        validate_param(name, value, "._:/-")?;
+    }
+    Ok(())
+}
+
+/// Inputs of the test, to be sourced by bash. Everything is quoted, so no value can run anything
+fn test_env(test: &TestParams) -> String {
+    let command: Vec<String> = test.command.iter().map(|word| shell_quote(word)).collect();
+    let args: Vec<String> = test.args.iter().map(|arg| shell_quote(arg)).collect();
+    let mut env = format!(
+        "TEST_REPOSITORY={}\nTEST_REF={}\nTEST_COMMAND=({})\nTEST_TIMEOUT_SECONDS={}\nTEST_WARMUP_SECONDS={}\nTEST_ARGS=({})\n",
+        shell_quote(test.repository),
+        shell_quote(test.git_ref),
+        command.join(" "),
+        shell_quote(&test.timeout_seconds.to_string()),
+        shell_quote(&test.warmup_seconds.to_string()),
+        args.join(" ")
+    );
+    for (name, value) in test.env {
+        env.push_str(&format!("export {name}={}\n", shell_quote(value)));
+    }
+    env
+}
+
+/// Inputs of the installation, as `KEY='value'` lines. The values are validated, so the quotes cannot be broken
 fn install_env(params: &CloudInitParams) -> String {
     [
         Some(("GNOSISVPN_USER", constants::GNOSIS_VPN_GUEST_USER)),
@@ -91,17 +158,23 @@ pub fn build_user_data(params: &CloudInitParams) -> Result<String, Error> {
     let user = constants::GNOSIS_VPN_GUEST_USER;
     let state_dir = format!("/home/{user}/.local/share/gnosisvpn/networks/{}", params.network);
     let owner = format!("{user}:{user}");
+    let mut vm_env = install_env(params);
+    if let Some(test) = &params.test {
+        vm_env.push_str(&test_env(test));
+    }
     let write_files = vec![
-        file(INSTALL_ENV_PATH, "0644", &install_env(params), None, None),
+        file(VM_ENV_PATH, "0644", &vm_env, None, None),
         file(&format!("{state_dir}/hopr.id"), "0600", params.identity_file, Some(&owner), Some("b64")),
         file(&format!("{state_dir}/hopr.pass"), "0600", params.identity_password, Some(&owner), None),
     ];
+    // A transient unit, so the image needs no unit file. It starts after cloud-init has written the identity (the deferred files), and --no-block
+    // keeps this command from waiting for a unit that waits for the stage it belongs to. The output reaches the serial console, the log of the virt-launcher pod
+    let runcmd = vec![START_COMMAND.to_owned()];
     let cloud_config = json!({
         "package_update": false,
         "package_upgrade": false,
         "write_files": write_files,
-        // The unit runs after cloud-final, so --no-block avoids waiting on the stage that this command belongs to
-        "runcmd": [format!("systemctl start --no-block {INSTALL_UNIT}")],
+        "runcmd": runcmd,
     });
     Ok(format!("#cloud-config\n{}", serde_yml::to_string(&cloud_config)?))
 }
@@ -119,6 +192,21 @@ mod tests {
             client_memory_max: None,
             identity_file: "aGVsbG8=",
             identity_password: "s3cret pass: with 'quotes' and #hash",
+            test: None,
+        }
+    }
+
+    static COMMAND: std::sync::LazyLock<[String; 1]> = std::sync::LazyLock::new(|| ["scripts/gvpn-e2e/scenario-run.sh".to_owned()]);
+
+    fn test_params() -> TestParams<'static> {
+        TestParams {
+            repository: "https://github.com/gnosis/gnosis_vpn-testenv.git",
+            git_ref: "main",
+            command: &*COMMAND,
+            args: &[],
+            timeout_seconds: 3600,
+            warmup_seconds: 15,
+            env: &[],
         }
     }
 
@@ -161,38 +249,40 @@ mod tests {
 
     #[test]
     fn the_install_env_carries_the_network_and_the_optional_values() {
-        let env = content_of(&parsed(&params()), INSTALL_ENV_PATH);
+        let env = content_of(&parsed(&params()), VM_ENV_PATH);
         assert!(env.contains("GNOSISVPN_NETWORK='piz-palu-prod'"));
         assert!(env.contains("GNOSISVPN_VERSION='snapshot'"));
         assert!(env.contains("GNOSISVPN_HOPR_BLOKLI_URL='https://blokli.piz-palu.gnosisvpn.io'"));
         let mut without_blokli = params();
         without_blokli.blokli_url = None;
-        let env = content_of(&parsed(&without_blokli), INSTALL_ENV_PATH);
+        let env = content_of(&parsed(&without_blokli), VM_ENV_PATH);
         assert!(!env.contains("BLOKLI"));
     }
 
     #[test]
     fn client_memory_max_is_only_set_when_requested() {
-        let env = content_of(&parsed(&params()), INSTALL_ENV_PATH);
+        let env = content_of(&parsed(&params()), VM_ENV_PATH);
         assert!(!env.contains("MEMORY_MAX"));
         let mut capped = params();
         capped.client_memory_max = Some("2G");
-        assert!(content_of(&parsed(&capped), INSTALL_ENV_PATH).contains("GNOSISVPN_CLIENT_MEMORY_MAX='2G'"));
+        assert!(content_of(&parsed(&capped), VM_ENV_PATH).contains("GNOSISVPN_CLIENT_MEMORY_MAX='2G'"));
     }
 
     #[test]
     fn the_log_level_goes_in_the_install_env() {
-        assert!(content_of(&parsed(&params()), INSTALL_ENV_PATH).contains("GNOSISVPN_LOG_LEVEL='info'"));
+        assert!(content_of(&parsed(&params()), VM_ENV_PATH).contains("GNOSISVPN_LOG_LEVEL='info'"));
     }
 
     #[test]
-    fn the_baked_installation_is_started_after_the_files_are_written() {
+    fn the_entrypoint_of_the_image_is_the_only_command_and_starts_after_cloud_init() {
         let config = parsed(&params());
         assert_eq!(config["runcmd"].as_array().map(Vec::len), Some(1));
-        assert_eq!(config["runcmd"][0], "systemctl start --no-block gnosisvpn-install.service");
+        let command = config["runcmd"][0].as_str().unwrap_or_default();
+        assert!(command.starts_with("systemd-run --no-block") && command.ends_with("/opt/gnosisvpn/gvpn-vm run"), "{command}");
+        assert!(command.contains("After=cloud-final.service") && command.contains("StandardOutput=journal+console"), "{command}");
         // Nothing that the image already provides is shipped in the user-data
         let user_data = build_user_data(&params()).expect("valid user data");
-        assert!(!user_data.contains("install-tools.sh"));
+        assert!(!user_data.contains("#!/"));
         assert!(config.get("packages").is_none());
         assert!(config.get("users").is_none());
     }
@@ -225,5 +315,90 @@ mod tests {
         let mut p = params();
         p.identity_file = "not base64!";
         assert!(build_user_data(&p).is_err());
+    }
+
+    #[test]
+    fn a_client_without_a_test_has_no_test_inputs() {
+        let env = content_of(&parsed(&params()), VM_ENV_PATH);
+        assert!(!env.contains("TEST_"), "{env}");
+    }
+
+    #[test]
+    fn a_test_shares_the_one_env_file_and_the_one_command_of_the_installation() {
+        let mut with_test = params();
+        with_test.test = Some(test_params());
+        let config = parsed(&with_test);
+        assert_eq!(config["runcmd"].as_array().map(Vec::len), Some(1));
+        let env = content_of(&config, VM_ENV_PATH);
+        assert!(env.contains("GNOSISVPN_NETWORK='piz-palu-prod'") && env.contains("TEST_REPOSITORY="), "{env}");
+    }
+
+    #[test]
+    fn the_test_env_names_the_repository_the_ref_the_command_and_the_timeout() {
+        let mut with_test = params();
+        with_test.test = Some(test_params());
+        let env = content_of(&parsed(&with_test), VM_ENV_PATH);
+        assert!(env.contains("TEST_REPOSITORY='https://github.com/gnosis/gnosis_vpn-testenv.git'"));
+        assert!(env.contains("TEST_REF='main'"));
+        assert!(env.contains("TEST_COMMAND=('scripts/gvpn-e2e/scenario-run.sh')"));
+        assert!(env.contains("TEST_TIMEOUT_SECONDS='3600'"));
+        assert!(env.contains("TEST_WARMUP_SECONDS='15'"));
+        assert!(env.contains("TEST_ARGS=()"));
+    }
+
+    #[test]
+    fn the_command_is_a_bash_array_of_the_executable_and_its_first_arguments() {
+        let command = ["nix", "develop", "-c", "just", "run-e2e"].map(str::to_owned);
+        let mut with_test = params();
+        with_test.test = Some(TestParams { command: &command, ..test_params() });
+        let env = content_of(&parsed(&with_test), VM_ENV_PATH);
+        assert!(env.contains("TEST_COMMAND=('nix' 'develop' '-c' 'just' 'run-e2e')"), "{env}");
+        with_test.test = Some(TestParams { command: &[], ..test_params() });
+        assert!(build_user_data(&with_test).is_err(), "a test needs a command");
+    }
+
+    #[test]
+    fn the_arguments_are_a_bash_array_that_survives_quotes_and_spaces() {
+        let args = ["--persona".to_owned(), "it's a test".to_owned(), "$(id)".to_owned()];
+        let mut with_test = params();
+        with_test.test = Some(TestParams { args: &args, ..test_params() });
+        let env = content_of(&parsed(&with_test), VM_ENV_PATH);
+        assert!(env.contains(r"TEST_ARGS=('--persona' 'it'\''s a test' '$(id)')"), "{env}");
+    }
+
+    #[test]
+    fn the_extra_environment_goes_to_the_test_env_with_valid_names_only() {
+        let env_vars = [("GVPN_TEST_RUN".to_owned(), "run-1".to_owned()), ("GVPN_CLIENT_INDEX".to_owned(), "2".to_owned())];
+        let mut with_test = params();
+        with_test.test = Some(TestParams { env: &env_vars, ..test_params() });
+        let env = content_of(&parsed(&with_test), VM_ENV_PATH);
+        assert!(env.contains("export GVPN_TEST_RUN='run-1'") && env.contains("export GVPN_CLIENT_INDEX='2'"), "{env}");
+        let bad = [("lower".to_owned(), "x".to_owned())];
+        with_test.test = Some(TestParams { env: &bad, ..test_params() });
+        assert!(build_user_data(&with_test).is_err());
+        let bad_value = [("GVPN_X".to_owned(), "a'b".to_owned())];
+        with_test.test = Some(TestParams { env: &bad_value, ..test_params() });
+        assert!(build_user_data(&with_test).is_err());
+    }
+
+    #[test]
+    fn a_test_with_a_bad_repository_command_or_ref_is_refused() {
+        for (repository, git_ref, command) in [("http://x/y", "main", "a.sh"), ("https://github.com/a/b", "--x", "a.sh"), ("https://github.com/a/b", "main", "../a.sh")] {
+            let mut with_test = params();
+            let command = [command.to_owned()];
+            with_test.test = Some(TestParams {
+                repository,
+                git_ref,
+                command: &command,
+                ..test_params()
+            });
+            assert!(build_user_data(&with_test).is_err(), "{repository} {git_ref} {command:?}");
+        }
+    }
+
+    #[test]
+    fn shell_quote_closes_and_reopens_the_quotes_around_a_quote() {
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
     }
 }

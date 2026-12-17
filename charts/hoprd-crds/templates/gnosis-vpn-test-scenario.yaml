@@ -1,0 +1,143 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: gnosisvpntestscenarios.hoprnet.org
+spec:
+  group: hoprnet.org
+  names:
+    kind: GnosisVPNTestScenario
+    plural: gnosisvpntestscenarios
+    singular: gnosisvpntestscenario
+    shortNames:
+      - gvpntestscenario
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+      - description: Repository of the test
+        jsonPath: .spec.testSpec.repository
+        name: Repository
+        type: string
+      - description: Script of the repository
+        jsonPath: .spec.testSpec.command[0]
+        name: Script
+        type: string
+      - description: Creation timestamp
+        jsonPath: .metadata.creationTimestamp
+        name: Age
+        type: date
+      schema:
+        openAPIV3Schema:
+          description: The scenario of an end to end test of the Gnosis VPN client. It runs nothing by itself, each GnosisVPNTestRun that names it is one execution
+          properties:
+            spec:
+              properties:
+                identityPoolName:
+                  description: Name of the IdentityPool, in the same namespace, the identities are taken from. It also sets the network of the clients
+                  type: string
+                client:
+                  description: The Gnosis VPN client of each virtual machine. Its identity is picked by the operator. All its fields are optional
+                  properties:
+                    blokliUrl:
+                      description: URL of blokli. The default of the operator configuration is used when it is not set
+                      pattern: '^https?://[A-Za-z0-9:/._-]+$'
+                      type: string
+                    logLevel:
+                      description: RUST_LOG of the client. Defaults to info
+                      pattern: '^[A-Za-z0-9,=_:]+$'
+                      type: string
+                    clientMemoryMax:
+                      description: Memory limit of the Gnosis VPN client service inside the guest, e.g. 2G. No limit when it is not set
+                      pattern: '^[A-Za-z0-9]+$'
+                      type: string
+                    vm:
+                      description: Size and image of the virtual machine
+                      properties:
+                        cpuCores:
+                          description: Virtual CPU cores. Defaults to 2
+                          minimum: 1
+                          type: integer
+                        memory:
+                          description: Memory of the guest. Defaults to 4Gi
+                          pattern: '^[0-9]+(Mi|Gi)$'
+                          type: string
+                        image:
+                          description: containerDisk image of the guest, an Ubuntu cloud image. The default of the operator configuration is used when it is not set
+                          type: string
+                      type: object
+                    ingressPorts:
+                      description: Ports that accept ingress traffic from anywhere
+                      items:
+                        properties:
+                          protocol:
+                            enum:
+                            - TCP
+                            - UDP
+                            type: string
+                          port:
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                        required:
+                        - protocol
+                        - port
+                        type: object
+                      type: array
+                  type: object
+                testSpec:
+                  description: 'What is run in every client: the repository, the warmup and the command'
+                  properties:
+                    repository:
+                      description: Git repository of the test, an https:// URL. The revision (ref) is set by each run
+                      maxLength: 200
+                      pattern: '^https://[A-Za-z0-9._~:-]+/[A-Za-z0-9._~/:-]+$'
+                      type: string
+                    warmup:
+                      description: Time given to the clients to settle after they are Ready and before the test starts. Defaults to waiting 15 seconds
+                      properties:
+                        seconds:
+                          description: Seconds to wait. Defaults to 15, 0 skips the warmup
+                          maximum: 3600
+                          minimum: 0
+                          type: integer
+                      type: object
+                    command:
+                      description: 'What is run, like the command of a container. The first element is an executable of the repository (a path with a slash, relative to its root, such as scripts/test.sh) or a command of the guest (nix), and the rest are its first arguments, such as [nix, develop, -c, just, run-e2e]'
+                      items:
+                        maxLength: 1024
+                        type: string
+                      maxItems: 64
+                      minItems: 1
+                      type: array
+                      x-kubernetes-validations:
+                      - message: the first element of command must be a path or a command name, with letters, digits and . _ / - (200 characters at most)
+                        rule: "self[0].size() <= 200 && self[0].matches('^[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$')"
+                    args:
+                      description: Arguments added after the command. The arguments of the run are added after them
+                      items:
+                        maxLength: 1024
+                        type: string
+                      maxItems: 64
+                      type: array
+                    timeoutSeconds:
+                      description: Seconds the command may take in each client before it is cut. Defaults to 3600
+                      maximum: 86400
+                      minimum: 1
+                      type: integer
+                  required:
+                  - repository
+                  - command
+                  type: object
+                ttlSecondsAfterFinished:
+                  description: Seconds after which a finished GnosisVPNTestRun is deleted, and with it its clients if any is left. Defaults to 3600
+                  minimum: 0
+                  type: integer
+              required:
+              - identityPoolName
+              - testSpec
+              type: object
+          required:
+          - spec
+          type: object

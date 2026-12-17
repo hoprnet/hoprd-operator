@@ -330,6 +330,12 @@ impl IdentityPool {
         }
     }
 
+    /// Gets an identity for the holder without naming one: the one it already holds, or else the first Ready one by name
+    pub async fn get_any_ready_identity(&mut self, client: Client, holder: &str) -> Result<Option<IdentityHoprd>, Error> {
+        let pool_identities = self.get_pool_identities(client).await?;
+        Ok(pick_identity(&pool_identities, holder))
+    }
+
     /// Reads the password of the identities of the pool from the `Secret` that the pool references
     pub async fn read_password(&self, client: Client) -> Result<String, Error> {
         let api: Api<Secret> = Api::namespaced(client, &self.require_namespace()?);
@@ -377,6 +383,21 @@ fn can_be_locked_by(status: &IdentityHoprdStatus, hoprd_node_name: &str) -> bool
     status.phase.eq(&IdentityHoprdPhaseEnum::Ready) || (status.phase.eq(&IdentityHoprdPhaseEnum::InUse) && status.hoprd_node_name.as_deref() == Some(hoprd_node_name))
 }
 
+/// The identity that the holder already holds, or else the Ready identity with the lowest name
+fn pick_identity(identities: &[IdentityHoprd], holder: &str) -> Option<IdentityHoprd> {
+    let held = identities.iter().find(|identity| {
+        identity
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == IdentityHoprdPhaseEnum::InUse && status.hoprd_node_name.as_deref() == Some(holder))
+    });
+    let ready = identities
+        .iter()
+        .filter(|identity| identity.status.as_ref().is_some_and(|status| status.phase == IdentityHoprdPhaseEnum::Ready))
+        .min_by_key(|identity| identity.name_any());
+    held.or(ready).cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +431,45 @@ mod tests {
     fn identity_in_use_cannot_be_locked_by_another_node() {
         // A node named like the identity (e.g. `pool-1`) used to bypass the lock
         assert!(!can_be_locked_by(&identity_status(IdentityHoprdPhaseEnum::InUse, Some("node-1")), "pool-1"));
+    }
+
+    fn named(name: &str, phase: IdentityHoprdPhaseEnum, holder: Option<&str>) -> IdentityHoprd {
+        IdentityHoprd {
+            metadata: ObjectMeta {
+                name: Some(name.to_owned()),
+                ..ObjectMeta::default()
+            },
+            status: Some(IdentityHoprdStatus {
+                phase,
+                observed_generation: 0,
+                hoprd_node_name: holder.map(str::to_owned),
+            }),
+            ..IdentityHoprd::default()
+        }
+    }
+
+    #[test]
+    fn the_lowest_ready_identity_is_picked() {
+        let identities = [
+            named("pool-3", IdentityHoprdPhaseEnum::Ready, None),
+            named("pool-1", IdentityHoprdPhaseEnum::InUse, Some("other")),
+            named("pool-2", IdentityHoprdPhaseEnum::Ready, None),
+        ];
+        assert_eq!(pick_identity(&identities, "me").map(|i| i.name_any()), Some("pool-2".to_owned()));
+    }
+
+    #[test]
+    fn the_identity_already_held_is_picked_again() {
+        let identities = [named("pool-1", IdentityHoprdPhaseEnum::Ready, None), named("pool-2", IdentityHoprdPhaseEnum::InUse, Some("me"))];
+        assert_eq!(pick_identity(&identities, "me").map(|i| i.name_any()), Some("pool-2".to_owned()));
+    }
+
+    #[test]
+    fn nothing_is_picked_when_none_is_ready_or_held() {
+        let identities = [
+            named("pool-1", IdentityHoprdPhaseEnum::InUse, Some("other")),
+            named("pool-2", IdentityHoprdPhaseEnum::Initialized, None),
+        ];
+        assert!(pick_identity(&identities, "me").is_none());
     }
 }

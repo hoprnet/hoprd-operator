@@ -1,9 +1,10 @@
-use crate::gnosis_vpn_client::gnosis_vpn_client_cloud_init::READY_SCRIPT_PATH;
+use crate::gnosis_vpn_client::gnosis_vpn_client_cloud_init::GVPN_VM_PATH;
 use crate::model::Error;
 use base64::{engine::general_purpose, Engine as _};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, AttachParams};
 use kube::Client;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -35,6 +36,17 @@ pub enum GuestReadiness {
     NotReady(String),
     /// The installation of the client has failed, so waiting longer is pointless
     InstallFailed,
+}
+
+/// State of the run in the guest, as `gvpn-vm status` prints it
+#[derive(Debug, PartialEq, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestRunState {
+    /// downloading, installing, ready, warming-up, checking-out, testing, succeeded or failed
+    pub phase: String,
+    pub exit_code: Option<i64>,
+    /// Phase in which the run failed
+    pub failed_phase: Option<String>,
 }
 
 /// Name that libvirt gives to the domain of a VirtualMachineInstance
@@ -149,7 +161,7 @@ fn readiness_from(output: GuestExecOutput) -> GuestReadiness {
 /// Runs the readiness script of the guest. A guest that does not answer yet (it is booting, or its agent is not running) is not ready.
 pub async fn check_ready(client: &Client, namespace: &str, pod_name: &str, vm_name: &str) -> GuestReadiness {
     let domain = domain_name(namespace, vm_name);
-    match guest_exec(client, namespace, pod_name, &domain, "/bin/bash", &[READY_SCRIPT_PATH]).await {
+    match guest_exec(client, namespace, pod_name, &domain, "/bin/bash", &[GVPN_VM_PATH, "ready"]).await {
         Ok(output) => readiness_from(output),
         Err(error) => {
             debug!("The guest {domain} does not answer yet: {error}");
@@ -158,9 +170,51 @@ pub async fn check_ready(client: &Client, namespace: &str, pod_name: &str, vm_na
     }
 }
 
+pub fn parse_run_state(output: &GuestExecOutput) -> Result<GuestRunState, Error> {
+    if output.exit_code != 0 {
+        return Err(Error::GuestAgentError(format!("gvpn-vm status exited with {}: {}", output.exit_code, output.stderr.trim())));
+    }
+    Ok(serde_json::from_str(output.stdout.trim())?)
+}
+
+/// Asks the guest for the state of its run (`gvpn-vm status`)
+pub async fn run_state(client: &Client, namespace: &str, pod_name: &str, vm_name: &str) -> Result<GuestRunState, Error> {
+    let domain = domain_name(namespace, vm_name);
+    parse_run_state(&guest_exec(client, namespace, pod_name, &domain, "/bin/bash", &[GVPN_VM_PATH, "status"]).await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn output(exit_code: i64, stdout: &str) -> GuestExecOutput {
+        GuestExecOutput {
+            exit_code,
+            stdout: stdout.to_owned(),
+            stderr: "boom".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_state_of_the_guest_is_parsed() {
+        let state = parse_run_state(&output(0, "{\"phase\":\"failed\",\"exitCode\":7,\"failedPhase\":\"testing\"}\n")).expect("valid");
+        assert_eq!(
+            state,
+            GuestRunState {
+                phase: "failed".to_owned(),
+                exit_code: Some(7),
+                failed_phase: Some("testing".to_owned())
+            }
+        );
+        let running = parse_run_state(&output(0, "{\"phase\":\"testing\",\"exitCode\":null,\"failedPhase\":null}")).expect("valid");
+        assert_eq!((running.phase.as_str(), running.exit_code), ("testing", None));
+    }
+
+    #[test]
+    fn a_failing_or_garbled_status_is_an_error() {
+        assert!(parse_run_state(&output(1, "")).is_err());
+        assert!(parse_run_state(&output(0, "not json")).is_err());
+    }
 
     #[test]
     fn the_domain_is_named_after_the_namespace_and_the_vm() {

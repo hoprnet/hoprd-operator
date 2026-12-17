@@ -1,5 +1,5 @@
 use crate::events::{GnosisVpnClientEventEnum, IdentityHoprdEventEnum, IdentityPoolEventEnum};
-use crate::gnosis_vpn_client::gnosis_vpn_client_cloud_init::{self, CloudInitParams};
+use crate::gnosis_vpn_client::gnosis_vpn_client_cloud_init::{self, CloudInitParams, TestParams};
 use crate::gnosis_vpn_client::gnosis_vpn_client_guest_agent::{self, GuestReadiness};
 use crate::gnosis_vpn_client::gnosis_vpn_client_network_policy;
 use crate::gnosis_vpn_client::gnosis_vpn_client_vm::{self, VmParams, USER_DATA_SECRET_KEY};
@@ -36,8 +36,8 @@ const DEFAULT_MEMORY: &str = "4Gi";
 pub struct GnosisVpnClientSpec {
     /// Name of the `IdentityPool`, in the same namespace, the identity is locked from. It also sets the network of the client
     pub identity_pool_name: String,
-    /// Name of the `IdentityHoprd` of the pool that the client runs with
-    pub identity_name: String,
+    /// Name of the `IdentityHoprd` of the pool that the client runs with. The client picks and locks a Ready identity of the pool when it is not set
+    pub identity_name: Option<String>,
     /// Version of the Gnosis VPN client package: `snapshot`, `experimental` or a release such as `1.3.0`
     pub version: String,
     /// URL of blokli (`GNOSISVPN_HOPR_BLOKLI_URL`). The default of the operator configuration is used when it is not set
@@ -50,6 +50,28 @@ pub struct GnosisVpnClientSpec {
     pub vm: Option<GnosisVpnClientVmSpec>,
     /// Ports that accept ingress traffic from anywhere, which the VPN traffic needs. Nothing can connect to the VM when it is not set
     pub ingress_ports: Option<Vec<IngressPort>>,
+    /// Test that the VM clones at boot and runs when the operator starts it
+    pub test: Option<GnosisVpnClientTestSpec>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, JsonSchema, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GnosisVpnClientTestSpec {
+    /// https URL of the git repository
+    pub repository: String,
+    /// Branch, tag or commit
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    /// The command and its first arguments, such as `["nix", "develop", "-c", "just"]`. The first element is an executable of the repository
+    /// (a path with a `/`) or a command of the guest, such as `nix`. `args` are added after it
+    pub command: Vec<String>,
+    pub args: Option<Vec<String>>,
+    /// Time limit of the command. Defaults to 3600
+    pub timeout_seconds: Option<u64>,
+    /// Seconds to wait after the installation, before the test starts. Defaults to 0
+    pub warmup_seconds: Option<u32>,
+    /// Extra variables of the command
+    pub env: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, JsonSchema, Default)]
@@ -89,6 +111,9 @@ pub struct GnosisVpnClientStatus {
     pub observed_generation: i64,
     /// Why the client is not ready, or why it has failed
     pub message: Option<String>,
+    /// Identity that the client holds. Set when the client picked it, and kept by the status updates (merge patch)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_name: Option<String>,
 }
 
 impl Default for GnosisVpnClientStatus {
@@ -97,6 +122,7 @@ impl Default for GnosisVpnClientStatus {
             phase: GnosisVpnClientPhaseEnum::Initializing,
             observed_generation: 0,
             message: None,
+            identity_name: None,
         }
     }
 }
@@ -149,6 +175,15 @@ impl GnosisVPNClient {
         format!("{}{}", constants::GNOSIS_VPN_CLIENT_HOLDER_PREFIX, self.name_any())
     }
 
+    /// Identity that is asked for in the spec, or the one that the client picked before
+    pub fn identity_name(&self) -> Option<String> {
+        self.spec.identity_name.clone().or_else(|| self.status.as_ref().and_then(|status| status.identity_name.clone()))
+    }
+
+    fn identity_label(&self) -> String {
+        self.identity_name().unwrap_or_else(|| format!("of pool {}", self.spec.identity_pool_name))
+    }
+
     /// Checks the fields that cannot be checked by the schema of the CRD. The values that go to the guest are validated when the user-data is built
     pub fn validate(&self) -> Result<(), Error> {
         let vm = self.spec.vm.clone().unwrap_or_default();
@@ -197,6 +232,12 @@ impl GnosisVPNClient {
         let defaults = &context_data.config.gnosis_vpn_client;
         let vm_spec = self.spec.vm.clone().unwrap_or_default();
 
+        let test = self.spec.test.clone();
+        let test_env: Vec<(String, String)> = test
+            .as_ref()
+            .and_then(|test| test.env.as_ref())
+            .map(|env| env.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
+            .unwrap_or_default();
         let user_data = gnosis_vpn_client_cloud_init::build_user_data(&CloudInitParams {
             network: &identity_pool.spec.network,
             version: &self.spec.version,
@@ -205,6 +246,15 @@ impl GnosisVPNClient {
             client_memory_max: self.spec.client_memory_max.as_deref(),
             identity_file: &identity.spec.identity_file,
             identity_password: &password,
+            test: test.as_ref().map(|test| TestParams {
+                repository: &test.repository,
+                git_ref: &test.git_ref,
+                command: &test.command,
+                args: test.args.as_deref().unwrap_or_default(),
+                timeout_seconds: test.timeout_seconds.unwrap_or(3600),
+                warmup_seconds: test.warmup_seconds.unwrap_or(0),
+                env: &test_env,
+            }),
         })?;
         let labels = self.pod_labels(&identity_pool);
 
@@ -257,7 +307,7 @@ impl GnosisVPNClient {
         }
         let Some(identity) = self.lock_identity(context_data.clone()).await? else {
             context_data
-                .send_event(self, GnosisVpnClientEventEnum::Failed, Some(format!("The identity {} cannot be locked yet", self.spec.identity_name)))
+                .send_event(self, GnosisVpnClientEventEnum::Failed, Some(format!("The identity {} cannot be locked yet", self.identity_label())))
                 .await;
             return Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_LONG_FREQUENCY)));
         };
@@ -283,7 +333,7 @@ impl GnosisVPNClient {
     pub async fn deploy_pending(&self, context_data: Arc<ContextData>) -> Result<Action, Error> {
         match self.get_identity(context_data.client.clone()).await? {
             Some(identity) => self.deploy_and_install(&context_data, &identity).await?,
-            None => self.fail(&context_data, format!("The identity {} does not exist", self.spec.identity_name)).await?,
+            None => self.fail(&context_data, format!("The identity {} does not exist", self.identity_label())).await?,
         }
         Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY)))
     }
@@ -299,7 +349,7 @@ impl GnosisVPNClient {
         }
         // The identity may have been changed, so the one held is released and the new one is locked
         let Some(identity) = self.lock_identity(context_data.clone()).await? else {
-            self.fail(&context_data, format!("The identity {} cannot be locked", self.spec.identity_name)).await?;
+            self.fail(&context_data, format!("The identity {} cannot be locked", self.identity_label())).await?;
             return Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_LONG_FREQUENCY)));
         };
         self.unlock_held_identities(&context_data, Some(&identity.name_any())).await?;
@@ -395,7 +445,11 @@ impl GnosisVPNClient {
                 return Ok(None);
             };
             let identity_pool: &mut IdentityPool = Arc::<IdentityPool>::make_mut(&mut identity_pool_arc);
-            if let Some(identity) = identity_pool.get_ready_identity(context_data.client.clone(), self.spec.identity_name.to_owned(), &holder).await? {
+            let candidate = match self.spec.identity_name.clone() {
+                Some(identity_name) => identity_pool.get_ready_identity(context_data.client.clone(), identity_name, &holder).await?,
+                None => identity_pool.get_any_ready_identity(context_data.client.clone(), &holder).await?,
+            };
+            if let Some(identity) = candidate {
                 let already_locked = identity.status.as_ref().is_some_and(|status| status.phase == IdentityHoprdPhaseEnum::InUse);
                 if !already_locked {
                     identity.update_phase(context_data.client.clone(), IdentityHoprdPhaseEnum::InUse, Some(holder.clone())).await?;
@@ -409,6 +463,10 @@ impl GnosisVPNClient {
             }
         }
         if let Some(identity) = identity_created.as_ref() {
+            if self.spec.identity_name.is_none() {
+                let api: Api<GnosisVPNClient> = Api::namespaced(context_data.client.clone(), &namespace);
+                utils::patch_status(&api, &self.require_name()?, &serde_json::json!({ "identityName": identity.name_any() })).await?;
+            }
             let identity_pool = identity.get_identity_pool(context_data.client.clone()).await?;
             context_data.send_event(&identity_pool, IdentityPoolEventEnum::Locked, Some(holder.clone())).await;
             context_data.send_event(identity, IdentityHoprdEventEnum::InUse, Some(holder)).await;
@@ -442,7 +500,15 @@ impl GnosisVPNClient {
 
     async fn get_identity(&self, client: Client) -> Result<Option<IdentityHoprd>, Error> {
         let api: Api<IdentityHoprd> = Api::namespaced(client, &self.require_namespace()?);
-        Ok(api.get_opt(&self.spec.identity_name).await?)
+        if let Some(identity_name) = self.identity_name() {
+            return Ok(api.get_opt(&identity_name).await?);
+        }
+        // Not recorded yet: the identity held by this client, if the lock was made before the status was written
+        let holder = self.holder_name();
+        let identities = api.list(&ListParams::default()).await?;
+        Ok(identities
+            .into_iter()
+            .find(|identity| identity.status.as_ref().is_some_and(|status| status.hoprd_node_name.as_deref() == Some(holder.as_str()))))
     }
 
     async fn fail(&self, context_data: &Arc<ContextData>, message: String) -> Result<(), Error> {
@@ -457,6 +523,7 @@ impl GnosisVPNClient {
             phase,
             observed_generation: self.metadata.generation.unwrap_or(0),
             message,
+            identity_name: None,
         };
         utils::patch_status(&api, &self.require_name()?, &status).await?;
         Ok(())
@@ -533,5 +600,24 @@ mod tests {
         assert!(c.validate().is_err());
         c.spec.ingress_ports = Some(vec![IngressPort { protocol: "TCP".to_owned(), port: 0 }]);
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn the_identity_is_the_one_of_the_spec_or_else_the_one_picked() {
+        let mut client = client();
+        assert_eq!(client.identity_name(), None);
+        client.status = Some(GnosisVpnClientStatus {
+            identity_name: Some("pool-2".to_owned()),
+            ..GnosisVpnClientStatus::default()
+        });
+        assert_eq!(client.identity_name().as_deref(), Some("pool-2"));
+        client.spec.identity_name = Some("pool-5".to_owned());
+        assert_eq!(client.identity_name().as_deref(), Some("pool-5"));
+    }
+
+    #[test]
+    fn a_status_update_does_not_clear_the_picked_identity() {
+        let json = serde_json::to_value(GnosisVpnClientStatus::default()).unwrap_or_default();
+        assert!(json.get("identityName").is_none());
     }
 }
