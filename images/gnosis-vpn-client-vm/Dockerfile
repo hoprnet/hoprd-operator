@@ -33,10 +33,11 @@ RUN set -eux; \
     img="${UBUNTU_RELEASE}-server-cloudimg-amd64.img"; \
     curl -fsSLO "${base}/${img}"; \
     curl -fsSL "${base}/SHA256SUMS" | grep " \*${img}\$" | sha256sum -c -; \
-    mv "${img}" stock.qcow2; \
-    qemu-img create -f qcow2 disk.qcow2 "${DISK_SIZE}"; \
-    virt-resize --expand /dev/sda1 stock.qcow2 disk.qcow2; \
-    rm stock.qcow2
+    mv "${img}" disk.qcow2; \
+    qemu-img resize disk.qcow2 "${DISK_SIZE}"; \
+    # The root partition is the last one. It is grown in place (same start, so the bootloader keeps working), and then its filesystem.
+    # virt-resize moves the partitions and the image did not boot.
+    printf '%s\n' run 'part-expand-gpt /dev/sda' 'debug sh "parted -s /dev/sda resizepart 1 100%"' 'e2fsck-f /dev/sda1' 'resize2fs /dev/sda1' | guestfish -a disk.qcow2
 
 # The packages that the Gnosis VPN client pulls in (GTK, WebKit, GStreamer, ...) and nix are downloaded here, not at the first boot of each VM.
 # The list is what apt would install for the latest snapshot build on this Ubuntu release (the builder and the disk are both noble).
