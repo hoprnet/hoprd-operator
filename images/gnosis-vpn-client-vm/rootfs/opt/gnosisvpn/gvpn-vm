@@ -343,7 +343,7 @@ forward_client_log() {
         while :; do
             tail -n "$from" -F "$LOG_DIR/gnosisvpn.log" > "${CONSOLE:-/dev/ttyS0}" 2>> "$LOG_DIR/gvpn-vm.log"
             from=0
-            sleep 2
+            command sleep 2
         done
     ) &
     forwarder_pid=$!
