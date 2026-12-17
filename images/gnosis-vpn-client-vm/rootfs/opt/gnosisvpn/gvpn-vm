@@ -330,11 +330,35 @@ run_phase() {
     fi
 }
 
-# Forwards the log of the client to the serial console. It is a child of this process, so it lives as long as the run does
+# Forwards the log of the client to the serial console (the log of the virt-launcher pod), between a line that says so and, when it stops, another one.
+# It runs in a loop of this process, so a `tail` that dies is started again (and its error goes to gvpn-vm.log). The first `tail` prints the whole
+# log, which does not exist until the client starts: -F waits for it. The ones after a failure print only what is new.
 forward_client_log() {
     mkdir -p "$LOG_DIR"
-    tail -n +1 -F "$LOG_DIR/gnosisvpn.log" > "${CONSOLE:-/dev/ttyS0}" 2>/dev/null &
+    log "----------------------------------------------------------------------------"
+    log "The next lines are the log of the Gnosis VPN client ($LOG_DIR/gnosisvpn.log)"
+    log "----------------------------------------------------------------------------"
+    (
+        from="+1"
+        while :; do
+            tail -n "$from" -F "$LOG_DIR/gnosisvpn.log" > "${CONSOLE:-/dev/ttyS0}" 2>> "$LOG_DIR/gvpn-vm.log"
+            from=0
+            sleep 2
+        done
+    ) &
     forwarder_pid=$!
+}
+
+# Stops reading the log of the client. The client keeps running and writing it
+stop_forwarding() {
+    [ -n "${forwarder_pid:-}" ] || return 0
+    pkill -P "$forwarder_pid" 2>/dev/null || true
+    kill "$forwarder_pid" 2>/dev/null || true
+    wait "$forwarder_pid" 2>/dev/null || true
+    forwarder_pid=""
+    log "----------------------------------------------------------------------------"
+    log "Stopped reading the log of the Gnosis VPN client: it keeps running, its log is in $LOG_DIR/gnosisvpn.log"
+    log "----------------------------------------------------------------------------"
 }
 
 run_all() {
@@ -361,8 +385,13 @@ cmd_run() {
     local code=0
     run_all || code=$?
     log "Run finished with exit code ${code}"
-    # The guest stays up and keeps forwarding the log of the client until the VM is deleted
-    wait "${forwarder_pid:-}" 2>/dev/null || sleep infinity
+    if has_test; then
+        # The test is over, so is its output: the client keeps running, but its log is not needed on the console any more
+        stop_forwarding
+    else
+        # A client without a test stays up, and keeps forwarding its log until the VM is deleted
+        wait "${forwarder_pid:-}" 2>/dev/null || sleep infinity
+    fi
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------------

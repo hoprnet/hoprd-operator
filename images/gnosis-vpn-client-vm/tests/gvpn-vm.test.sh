@@ -64,6 +64,13 @@ grep -q "args: --persona a b user=gvpn index=2" "$w/out"; check "test: args, inp
 [ "$(state .phase)" = succeeded ] && [ "$(state .exitCode)" = 0 ]; check "test: state is succeeded with exit code 0" $?
 [ -f "$TEST_SRC_DIR/scripts/ok.sh" ]; check "test: the repository was cloned" $?
 
+# 2a. the log of the client is announced before it is forwarded, and the end of the forwarding is announced too
+fresh m; stub_phases; env_test main "'scripts/ok.sh'" "" 60 0; run_all >"$w/out" 2>&1; stop_forwarding >>"$w/out" 2>&1
+grep -q "The next lines are the log of the Gnosis VPN client" "$w/out"; check "forwarding: the start is announced" $?
+grep -q "Stopped reading the log of the Gnosis VPN client" "$w/out"; check "forwarding: the stop is announced" $?
+[ "$(grep -n "next lines are the log" "$w/out" | cut -d: -f1)" -lt "$(grep -n "Stopped reading" "$w/out" | cut -d: -f1)" ]; check "forwarding: the start comes before the stop" $?
+! pgrep -f "tail -n .* -F $LOG_DIR/gnosisvpn.log" >/dev/null; check "forwarding: no tail is left after the stop" $?
+
 # 2b. a script without a slash is a command of the guest, not a file of the repository
 fresh k; stub_phases; env_test main "'echo' 'from'" "'a command'" 60 0; run_all >"$w/out" 2>&1; code=$?
 [ $code -eq 0 ] && grep -q "^from a command$" "$w/out"; check "a command without a slash runs from the PATH" $?
