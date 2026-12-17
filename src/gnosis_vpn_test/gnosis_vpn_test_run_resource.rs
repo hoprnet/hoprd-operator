@@ -1,4 +1,5 @@
 use crate::gnosis_vpn_client::gnosis_vpn_client_cloud_init::validate_param;
+use crate::gnosis_vpn_client::gnosis_vpn_client_resource::KeepRunning;
 use crate::gnosis_vpn_test::gnosis_vpn_test_scenario_resource::{validate_args, validate_git_ref, DEFAULT_REPLICAS, MAX_REPLICAS, MAX_TIMEOUT_SECONDS};
 use crate::model::Error;
 use kube::CustomResource;
@@ -44,6 +45,9 @@ pub struct RunClientSpec {
     pub version: String,
     /// How many clients (virtual machines) the run uses, each with its own identity picked by the operator. Defaults to 1
     pub replicas: Option<u32>,
+    /// Whether the virtual machines keep running after the test has ended, instead of what the scenario says: `Never`, `OnFailure` or `Always`.
+    /// A developer who debugs a failure sets `OnFailure` to still send commands to the guest. The run is deleted after the TTL of the scenario, and its machines with it
+    pub keep_running: Option<KeepRunning>,
 }
 
 impl GnosisVpnTestRunSpec {
@@ -158,6 +162,7 @@ mod tests {
             client: RunClientSpec {
                 version: "snapshot".to_owned(),
                 replicas: None,
+                keep_running: None,
             },
         }
     }

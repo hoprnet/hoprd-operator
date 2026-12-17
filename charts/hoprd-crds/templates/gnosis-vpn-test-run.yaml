@@ -100,6 +100,13 @@ spec:
                       maximum: 50
                       minimum: 1
                       type: integer
+                    keepRunning:
+                      description: 'Whether the virtual machines keep running after the test has ended, instead of what the scenario says: `Never`, `OnFailure` or `Always`. A developer who debugs a failure sets `OnFailure` to still send commands to the guest. The run is deleted after the TTL of the scenario, and its machines with it'
+                      enum:
+                      - Never
+                      - OnFailure
+                      - Always
+                      type: string
                   required:
                   - version
                   type: object

@@ -349,6 +349,7 @@ pub enum GnosisVpnClientEventEnum {
     Initializing,
     Installing,
     Ready,
+    Stopped,
     Failed,
     Modified,
     Deleting,
@@ -378,6 +379,13 @@ impl ResourceEvent for GnosisVpnClientEventEnum {
                 reason: "Ready".to_string(),
                 note: Some("The Gnosis VPN client is running and reports exit nodes".to_owned()),
                 action: "Gnosis VPN client is ready".to_string(),
+                secondary: None,
+            },
+            GnosisVpnClientEventEnum::Stopped => Event {
+                type_: EventType::Normal,
+                reason: "Stopped".to_string(),
+                note: Some("The virtual machine was powered off, its logs stay in the pod and its identity is released".to_owned()),
+                action: "Gnosis VPN client is stopped".to_string(),
                 secondary: None,
             },
             GnosisVpnClientEventEnum::Failed => Event {

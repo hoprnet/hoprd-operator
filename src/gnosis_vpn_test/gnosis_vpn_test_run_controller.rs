@@ -120,6 +120,7 @@ pub fn build_client(test_run: &GnosisVPNTestRun, scenario: &GnosisVPNTestScenari
         timeout_seconds: Some(test_run.spec.test_spec.timeout_seconds.unwrap_or_else(|| scenario.spec.timeout_seconds())),
         warmup_seconds: Some(scenario.spec.warmup_seconds()),
         env: Some(env),
+        keep_running: test_run.spec.client.keep_running.or(scenario.spec.client.keep_running),
     });
     let mut client = GnosisVPNClient::new(&client_name(&test_run_name, index), spec);
     client.metadata.namespace = test_run.namespace();
@@ -368,20 +369,39 @@ async fn observe(context: &Arc<ContextData>, test_run: &GnosisVPNTestRun, curren
     Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY)))
 }
 
-/// Succeeded and Failed: deletes the clients (their virtual machines and their identities go with them), then the run after its TTL
+/// Whether a client of a finished run is kept running, as its test asked for
+fn keeps_running(client: &GnosisVPNClient, run_failed: bool) -> bool {
+    client.spec.test.as_ref().and_then(|test| test.keep_running).unwrap_or_default().keeps(run_failed)
+}
+
+/// Powers off the virtual machine of a client, and says whether it has to be asked again. Its pod is left `Completed` with its logs, and the
+/// client moves to `Stopped`, which releases its identity. The machine is not deleted: it goes with the run, after its TTL
+async fn stop_client(context: &Arc<ContextData>, namespace: &str, client: &GnosisVPNClient) -> bool {
+    let name = client.name_any();
+    if client.status.as_ref().is_some_and(|status| status.phase == GnosisVpnClientPhaseEnum::Stopped) {
+        return false;
+    }
+    match gnosis_vpn_client_vm::find_launcher_pod(&context.client, namespace, &name).await {
+        Ok(Some(pod)) => {
+            if let Err(error) = gnosis_vpn_client_guest_agent::power_off(&context.client, namespace, &pod, &name).await {
+                warn!("Could not power off the virtual machine of the client {name}: {error}");
+            }
+        }
+        Ok(None) => {}
+        Err(error) => warn!("Could not look for the pod of the client {name}: {error}"),
+    }
+    true
+}
+
+/// Succeeded and Failed: powers off the virtual machines of the clients, except those that the run keeps running (they have to be stopped by hand),
+/// and deletes the run after its TTL, and the clients with it
 async fn finish(context: &Arc<ContextData>, test_run: &GnosisVPNTestRun, current: &GnosisVpnTestRunStatus) -> Result<Action, Error> {
     let namespace = namespace_of(test_run)?;
     let clients = list_clients(context, test_run).await?;
-    let client_api: Api<GnosisVPNClient> = Api::namespaced(context.client.clone(), &namespace);
-    for client in clients.iter().filter(|client| client.metadata.deletion_timestamp.is_none()) {
-        match client_api.delete(&client.name_any(), &DeleteParams::default()).await {
-            Ok(_) | Err(kube::Error::Api(_)) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let short = Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY);
-    if !clients.is_empty() {
-        return Ok(Action::requeue(short));
+    let run_failed = current.phase == GnosisVpnTestRunPhaseEnum::Failed;
+    let mut stopping = false;
+    for client in clients.iter().filter(|client| client.metadata.deletion_timestamp.is_none() && !keeps_running(client, run_failed)) {
+        stopping |= stop_client(context, &namespace, client).await;
     }
     let ttl = get_scenario(context, test_run)
         .await?
@@ -390,7 +410,9 @@ async fn finish(context: &Arc<ContextData>, test_run: &GnosisVPNTestRun, current
         });
     let remaining = i64::try_from(ttl).unwrap_or(i64::MAX) - seconds_since(current.completion_time.as_deref());
     if remaining > 0 {
-        return Ok(Action::requeue(Duration::from_secs(u64::try_from(remaining).unwrap_or(1).clamp(1, 300))));
+        // A machine that does not answer (it is booting, or has no agent) is asked again, until the TTL deletes it
+        let wait = if stopping { constants::RECONCILE_SHORT_FREQUENCY } else { 300 };
+        return Ok(Action::requeue(Duration::from_secs(u64::try_from(remaining).unwrap_or(1).clamp(1, wait))));
     }
     let test_run_api: Api<GnosisVPNTestRun> = Api::namespaced(context.client.clone(), &namespace);
     match test_run_api.delete(&test_run.name_any(), &DeleteParams::default()).await {
@@ -432,6 +454,7 @@ pub async fn run(client: Client, context_data: Arc<ContextData>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gnosis_vpn_client::gnosis_vpn_client_resource::KeepRunning;
     use crate::gnosis_vpn_test::gnosis_vpn_test_run_resource::{GnosisVpnTestRunSpec, RunClientSpec, RunTestSpec};
     use crate::gnosis_vpn_test::gnosis_vpn_test_scenario_resource::{GnosisVpnTestScenarioSpec, ScenarioClientSpec, ScenarioTestSpec, WarmupSpec};
 
@@ -560,8 +583,28 @@ mod tests {
             client: RunClientSpec {
                 version: "1.4.2".to_owned(),
                 replicas: Some(3),
+                keep_running: None,
             },
         }
+    }
+
+    #[test]
+    fn a_run_keeps_its_machines_running_as_the_run_or_else_the_scenario_says() {
+        let mut scenario = scenario();
+        let mut run_spec = spec();
+        assert_eq!(build_client(&test_run(run_spec.clone()), &scenario, 0).spec.test.expect("test").keep_running, None);
+        scenario.spec.client.keep_running = Some(KeepRunning::Always);
+        assert_eq!(build_client(&test_run(run_spec.clone()), &scenario, 0).spec.test.expect("test").keep_running, Some(KeepRunning::Always));
+        run_spec.client.keep_running = Some(KeepRunning::OnFailure);
+        assert_eq!(build_client(&test_run(run_spec), &scenario, 0).spec.test.expect("test").keep_running, Some(KeepRunning::OnFailure));
+    }
+
+    #[test]
+    fn a_machine_is_kept_running_only_when_asked_to() {
+        assert!(!KeepRunning::default().keeps(true), "powered off by default, whatever the outcome");
+        assert!(!KeepRunning::OnFailure.keeps(false));
+        assert!(KeepRunning::OnFailure.keeps(true));
+        assert!(KeepRunning::Always.keeps(false));
     }
 
     #[test]

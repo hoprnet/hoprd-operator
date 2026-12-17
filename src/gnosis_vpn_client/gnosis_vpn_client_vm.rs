@@ -34,11 +34,14 @@ pub struct VmParams<'a> {
     pub memory: &'a str,
     /// Name of the `Secret` with the cloud-init user-data
     pub user_data_secret: &'a str,
+    /// A virtual machine that runs once (a test) is not started again when it stops. The others are always running
+    pub run_once: bool,
 }
 
 /// Builds the `VirtualMachine`.
 ///
-/// - `runStrategy: Always` makes KubeVirt create the VirtualMachineInstance, and recreate it if it stops.
+/// - `runStrategy: Always` makes KubeVirt create the VirtualMachineInstance, and recreate it if it stops. `Once` (a test) does not start it again:
+///   the guest powers itself off at the end, and its pod is left `Completed`, with its logs.
 /// - The root disk is a containerDisk, so it is ephemeral: nothing survives the VM, the identity is injected on every boot.
 /// - `logSerialConsole` makes KubeVirt expose the serial console of the guest as the logs of the virt-launcher pod.
 pub fn build_virtual_machine(params: &VmParams) -> Value {
@@ -52,7 +55,7 @@ pub fn build_virtual_machine(params: &VmParams) -> Value {
             "ownerReferences": params.owner_references,
         },
         "spec": {
-            "runStrategy": "Always",
+            "runStrategy": if params.run_once { "Once" } else { "Always" },
             "template": {
                 "metadata": { "labels": params.labels },
                 "spec": {
@@ -124,6 +127,18 @@ pub async fn find_launcher_pod(client: &Client, namespace: &str, vm_name: &str) 
     Ok(pod.and_then(|pod| pod.metadata.name))
 }
 
+/// Whether the virt-launcher pod of the VirtualMachine has ended successfully: the guest was powered off and the pod is `Completed`
+pub async fn launcher_pod_completed(client: &Client, namespace: &str, vm_name: &str) -> Result<bool, Error> {
+    let pods: Api<Pod> = Api::namespaced(client.clone(), namespace);
+    let selector = format!("kubevirt.io=virt-launcher,vm.kubevirt.io/name={vm_name}");
+    Ok(pods
+        .list(&ListParams::default().labels(&selector))
+        .await?
+        .items
+        .iter()
+        .any(|pod| pod.status.as_ref().and_then(|status| status.phase.as_deref()) == Some("Succeeded")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +156,7 @@ mod tests {
             cpu_cores: 2,
             memory: "4Gi",
             user_data_secret: "client-1-cloud-init",
+            run_once: false,
         }
     }
 
@@ -149,6 +165,12 @@ mod tests {
         let vm = build_virtual_machine(&params());
         assert_eq!(vm["spec"]["runStrategy"], "Always");
         assert_eq!(vm["spec"]["template"]["spec"]["domain"]["devices"]["logSerialConsole"], true);
+    }
+
+    #[test]
+    fn a_test_runs_once() {
+        let vm = build_virtual_machine(&VmParams { run_once: true, ..params() });
+        assert_eq!(vm["spec"]["runStrategy"], "Once");
     }
 
     #[test]

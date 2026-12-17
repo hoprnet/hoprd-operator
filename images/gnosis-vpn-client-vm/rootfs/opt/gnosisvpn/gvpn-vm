@@ -155,9 +155,17 @@ phase_download() {
 # Phase: dependencies. What the test needs: nix with flakes (the repository of the test brings the rest in its flake)
 # ---------------------------------------------------------------------------------------------------------------------------------
 
-phase_dependencies() {
+# The image already has the packages and the package lists from when it was built, so this normally downloads nothing.
+# If the install fails (a package that is newer than the image), it refreshes the lists and tries again.
+# DPkg::Lock::Timeout waits for the dpkg lock instead of failing if another apt process holds it.
+apt_install() {
+    apt-get install -y -o DPkg::Lock::Timeout=120 "$@" && return 0
     retry apt-get update
-    retry apt-get install -y -o DPkg::Lock::Timeout=120 nix-setup-systemd
+    retry apt-get install -y -o DPkg::Lock::Timeout=120 "$@"
+}
+
+phase_dependencies() {
+    apt_install nix-setup-systemd
     printf 'experimental-features = nix-command flakes\naccept-flake-config = true\n' >> /etc/nix/nix.conf
     ln -sf /nix/var/nix/profiles/default/bin/nix /usr/local/bin/nix
     systemctl restart nix-daemon
@@ -239,10 +247,7 @@ phase_install() {
     else
         unset GNOSISVPN_HOPR_BLOKLI_URL
     fi
-    # The image ships without package lists (smaller image), and the package pulls in its dependencies from the Ubuntu archive.
-    retry apt-get update
-    # Waits for the dpkg lock instead of failing if another apt process holds it.
-    retry apt-get install -y -o DPkg::Lock::Timeout=120 "$DEB_PATH"
+    apt_install "$DEB_PATH"
     rm -f "$DEB_PATH"
 
     # The log level and the memory limit only take effect after a restart

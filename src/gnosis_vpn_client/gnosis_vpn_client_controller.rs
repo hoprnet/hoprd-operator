@@ -38,12 +38,23 @@ enum GnosisVpnClientAction {
     RecreateVm,
     /// Look if the guest has finished the installation
     CheckReady,
+    /// The guest was powered off: release the identity and keep the pod, with its logs
+    Stop,
     /// Nothing to do
     NoOp,
 }
 
-/// Decides the action from the state of the resource. `vm_exists` is only known for the phases that have a virtual machine
-fn decide(client: &GnosisVPNClient, vm_exists: Option<bool>) -> GnosisVpnClientAction {
+/// What the virtual machine of a client is doing
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum VmState {
+    Missing,
+    Running,
+    /// The guest was powered off and its pod is `Completed`
+    PoweredOff,
+}
+
+/// Decides the action from the state of the resource. `vm` is only known for the phases that have a virtual machine
+fn decide(client: &GnosisVPNClient, vm: Option<VmState>) -> GnosisVpnClientAction {
     if client.meta().deletion_timestamp.is_some() && client.status.is_some() {
         return GnosisVpnClientAction::Delete;
     }
@@ -67,12 +78,17 @@ fn decide(client: &GnosisVPNClient, vm_exists: Option<bool>) -> GnosisVpnClientA
     let spec_changed = status.observed_generation < current_generation;
     match status.phase {
         GnosisVpnClientPhaseEnum::Deleting => GnosisVpnClientAction::NoOp,
+        // A change of the spec starts the virtual machine again
+        GnosisVpnClientPhaseEnum::Stopped if spec_changed => GnosisVpnClientAction::Modify,
+        GnosisVpnClientPhaseEnum::Stopped => GnosisVpnClientAction::NoOp,
         GnosisVpnClientPhaseEnum::Failed if spec_changed => GnosisVpnClientAction::Modify,
         GnosisVpnClientPhaseEnum::Failed => GnosisVpnClientAction::NoOp,
         GnosisVpnClientPhaseEnum::Initializing => GnosisVpnClientAction::Deploy,
         GnosisVpnClientPhaseEnum::Installing | GnosisVpnClientPhaseEnum::Ready => {
-            if vm_exists == Some(false) {
+            if vm == Some(VmState::Missing) {
                 GnosisVpnClientAction::RecreateVm
+            } else if vm == Some(VmState::PoweredOff) {
+                GnosisVpnClientAction::Stop
             } else if spec_changed {
                 GnosisVpnClientAction::Modify
             } else if status.phase == GnosisVpnClientPhaseEnum::Installing {
@@ -85,14 +101,21 @@ fn decide(client: &GnosisVPNClient, vm_exists: Option<bool>) -> GnosisVpnClientA
 }
 
 async fn determine_action(client: &GnosisVPNClient, context: &Arc<ContextData>) -> Result<GnosisVpnClientAction, Error> {
-    let vm_exists = match client.status.as_ref().map(|status| status.phase) {
+    let vm = match client.status.as_ref().map(|status| status.phase) {
         Some(GnosisVpnClientPhaseEnum::Installing | GnosisVpnClientPhaseEnum::Ready) if client.meta().deletion_timestamp.is_none() => {
             let namespace = client.namespace().ok_or_else(|| Error::UserInputError("The GnosisVPNClient resource has no namespace".to_owned()))?;
-            Some(gnosis_vpn_client_vm::get_virtual_machine(&context.client, &namespace, &client.name_any()).await?.is_some())
+            let name = client.name_any();
+            Some(if gnosis_vpn_client_vm::get_virtual_machine(&context.client, &namespace, &name).await?.is_none() {
+                VmState::Missing
+            } else if gnosis_vpn_client_vm::launcher_pod_completed(&context.client, &namespace, &name).await? {
+                VmState::PoweredOff
+            } else {
+                VmState::Running
+            })
         }
         _ => None,
     };
-    Ok(decide(client, vm_exists))
+    Ok(decide(client, vm))
 }
 
 async fn reconciler(client: Arc<GnosisVPNClient>, context: Arc<ContextData>) -> Result<Action, Error> {
@@ -107,6 +130,7 @@ async fn reconcile(client: Arc<GnosisVPNClient>, context: Arc<ContextData>) -> R
         GnosisVpnClientAction::Delete => client.delete(context.clone()).await,
         GnosisVpnClientAction::RecreateVm => client.recreate_vm(context.clone()).await,
         GnosisVpnClientAction::CheckReady => client.check_ready(context.clone()).await,
+        GnosisVpnClientAction::Stop => client.stop(context.clone()).await,
         GnosisVpnClientAction::NoOp => Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY))),
     }
 }
@@ -165,25 +189,47 @@ mod tests {
     #[test]
     fn an_installing_client_is_checked_until_it_is_ready_and_then_left_alone() {
         assert_eq!(
-            decide(&resource(true, false, GnosisVpnClientPhaseEnum::Installing, 1, 1), Some(true)),
+            decide(&resource(true, false, GnosisVpnClientPhaseEnum::Installing, 1, 1), Some(VmState::Running)),
             GnosisVpnClientAction::CheckReady
         );
-        assert_eq!(decide(&resource(true, false, GnosisVpnClientPhaseEnum::Ready, 1, 1), Some(true)), GnosisVpnClientAction::NoOp);
+        assert_eq!(
+            decide(&resource(true, false, GnosisVpnClientPhaseEnum::Ready, 1, 1), Some(VmState::Running)),
+            GnosisVpnClientAction::NoOp
+        );
     }
 
     #[test]
     fn a_missing_vm_is_recreated_whatever_the_phase() {
         assert_eq!(
-            decide(&resource(true, false, GnosisVpnClientPhaseEnum::Installing, 1, 1), Some(false)),
+            decide(&resource(true, false, GnosisVpnClientPhaseEnum::Installing, 1, 1), Some(VmState::Missing)),
             GnosisVpnClientAction::RecreateVm
         );
-        assert_eq!(decide(&resource(true, false, GnosisVpnClientPhaseEnum::Ready, 1, 1), Some(false)), GnosisVpnClientAction::RecreateVm);
+        assert_eq!(
+            decide(&resource(true, false, GnosisVpnClientPhaseEnum::Ready, 1, 1), Some(VmState::Missing)),
+            GnosisVpnClientAction::RecreateVm
+        );
+    }
+
+    #[test]
+    fn a_powered_off_vm_stops_the_client_and_a_stopped_client_is_left_alone_until_its_spec_changes() {
+        for phase in [GnosisVpnClientPhaseEnum::Installing, GnosisVpnClientPhaseEnum::Ready] {
+            assert_eq!(decide(&resource(true, false, phase, 1, 1), Some(VmState::PoweredOff)), GnosisVpnClientAction::Stop);
+        }
+        assert_eq!(decide(&resource(true, false, GnosisVpnClientPhaseEnum::Stopped, 1, 1), None), GnosisVpnClientAction::NoOp);
+        assert_eq!(decide(&resource(true, false, GnosisVpnClientPhaseEnum::Stopped, 1, 2), None), GnosisVpnClientAction::Modify);
+        assert_eq!(decide(&resource(true, true, GnosisVpnClientPhaseEnum::Stopped, 1, 1), None), GnosisVpnClientAction::Delete);
     }
 
     #[test]
     fn a_spec_change_recreates_the_vm() {
-        assert_eq!(decide(&resource(true, false, GnosisVpnClientPhaseEnum::Ready, 1, 2), Some(true)), GnosisVpnClientAction::Modify);
-        assert_eq!(decide(&resource(true, false, GnosisVpnClientPhaseEnum::Installing, 1, 2), Some(true)), GnosisVpnClientAction::Modify);
+        assert_eq!(
+            decide(&resource(true, false, GnosisVpnClientPhaseEnum::Ready, 1, 2), Some(VmState::Running)),
+            GnosisVpnClientAction::Modify
+        );
+        assert_eq!(
+            decide(&resource(true, false, GnosisVpnClientPhaseEnum::Installing, 1, 2), Some(VmState::Running)),
+            GnosisVpnClientAction::Modify
+        );
     }
 
     #[test]

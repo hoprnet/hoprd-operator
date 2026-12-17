@@ -1,4 +1,4 @@
-use crate::gnosis_vpn_client::gnosis_vpn_client_resource::{GnosisVPNClient, GnosisVpnClientSpec, GnosisVpnClientVmSpec, IngressPort};
+use crate::gnosis_vpn_client::gnosis_vpn_client_resource::{GnosisVPNClient, GnosisVpnClientSpec, GnosisVpnClientVmSpec, IngressPort, KeepRunning};
 use crate::model::Error;
 use kube::CustomResource;
 use schemars::JsonSchema;
@@ -61,6 +61,9 @@ pub struct ScenarioClientSpec {
     pub vm: Option<GnosisVpnClientVmSpec>,
     /// Ports that accept ingress traffic from anywhere
     pub ingress_ports: Option<Vec<IngressPort>>,
+    /// Whether the virtual machine keeps running after the test has ended (`Never`, `OnFailure` or `Always`), so a developer can still send commands to
+    /// the guest. Defaults to `Never`: it is powered off, and its pod stays `Completed` with its logs. The run can set it as well
+    pub keep_running: Option<KeepRunning>,
 }
 
 /// The test of a scenario

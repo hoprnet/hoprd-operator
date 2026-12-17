@@ -183,6 +183,16 @@ pub async fn run_state(client: &Client, namespace: &str, pod_name: &str, vm_name
     parse_run_state(&guest_exec(client, namespace, pod_name, &domain, "/bin/bash", &[GVPN_VM_PATH, "status"]).await?)
 }
 
+/// Powers the guest off. The command only queues the shutdown, so it returns before the guest is down
+pub async fn power_off(client: &Client, namespace: &str, pod_name: &str, vm_name: &str) -> Result<(), Error> {
+    let domain = domain_name(namespace, vm_name);
+    let output = guest_exec(client, namespace, pod_name, &domain, "/bin/systemctl", &["poweroff"]).await?;
+    if output.exit_code != 0 {
+        return Err(Error::GuestAgentError(format!("systemctl poweroff exited with {}: {}", output.exit_code, output.stderr.trim())));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

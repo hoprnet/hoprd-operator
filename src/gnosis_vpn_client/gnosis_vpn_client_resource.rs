@@ -15,6 +15,8 @@ use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::ByteString;
 use kube::core::ObjectMeta;
 use kube::{api::ListParams, client::Client, runtime::controller::Action, Api, CustomResource, Resource, ResourceExt};
+use rand::distr::Alphanumeric;
+use rand::RngExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -72,6 +74,32 @@ pub struct GnosisVpnClientTestSpec {
     pub warmup_seconds: Option<u32>,
     /// Extra variables of the command
     pub env: Option<BTreeMap<String, String>>,
+    /// What happens to the virtual machine when the test has ended: it is powered off (the pod of the VM is then `Completed`, so its logs can be read, and
+    /// the client moves to the phase `Stopped`), or it keeps running so a developer can still send commands to the guest. Defaults to `Never`
+    pub keep_running: Option<KeepRunning>,
+}
+
+/// When the virtual machine of a test keeps running after the test has ended
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy, JsonSchema, Default)]
+pub enum KeepRunning {
+    /// Always powered off
+    #[default]
+    Never,
+    /// Kept when the test has failed, powered off when it has succeeded
+    OnFailure,
+    /// Always kept
+    Always,
+}
+
+impl KeepRunning {
+    /// Whether the virtual machine stays up after a test that `failed` or not
+    pub fn keeps(self, failed: bool) -> bool {
+        match self {
+            Self::Never => false,
+            Self::OnFailure => failed,
+            Self::Always => true,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, JsonSchema, Default)]
@@ -135,6 +163,8 @@ pub enum GnosisVpnClientPhaseEnum {
     Installing,
     /// The client is running and reports exit nodes
     Ready,
+    /// The virtual machine was powered off after its test. The pod is `Completed` and keeps its logs, and the identity is released
+    Stopped,
     /// The client could not be created, the installation failed or it did not get ready in time
     Failed,
     /// The client is being deleted
@@ -147,6 +177,7 @@ impl Display for GnosisVpnClientPhaseEnum {
             GnosisVpnClientPhaseEnum::Initializing => write!(f, "Initializing"),
             GnosisVpnClientPhaseEnum::Installing => write!(f, "Installing"),
             GnosisVpnClientPhaseEnum::Ready => write!(f, "Ready"),
+            GnosisVpnClientPhaseEnum::Stopped => write!(f, "Stopped"),
             GnosisVpnClientPhaseEnum::Failed => write!(f, "Failed"),
             GnosisVpnClientPhaseEnum::Deleting => write!(f, "Deleting"),
         }
@@ -164,6 +195,14 @@ impl Default for GnosisVPNClient {
 }
 
 /// Name of the `Secret` with the cloud-init user-data of a client
+/// Key of the password in the `Secret` of the console
+const CONSOLE_PASSWORD_KEY: &str = "password";
+
+/// `Secret` with the password of the guest user, when the machine is kept running after its test
+pub fn console_secret_name(name: &str) -> String {
+    format!("{name}-console")
+}
+
 pub fn user_data_secret_name(name: &str) -> String {
     format!("{name}-cloud-init")
 }
@@ -238,6 +277,7 @@ impl GnosisVPNClient {
             .and_then(|test| test.env.as_ref())
             .map(|env| env.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
             .unwrap_or_default();
+        let console_password = self.ensure_console_password(&client, &namespace, &owner_references).await?;
         let user_data = gnosis_vpn_client_cloud_init::build_user_data(&CloudInitParams {
             network: &identity_pool.spec.network,
             version: &self.spec.version,
@@ -246,6 +286,7 @@ impl GnosisVPNClient {
             client_memory_max: self.spec.client_memory_max.as_deref(),
             identity_file: &identity.spec.identity_file,
             identity_password: &password,
+            console_password: console_password.as_deref(),
             test: test.as_ref().map(|test| TestParams {
                 repository: &test.repository,
                 git_ref: &test.git_ref,
@@ -289,8 +330,47 @@ impl GnosisVPNClient {
             cpu_cores: vm_spec.cpu_cores.unwrap_or(DEFAULT_CPU_CORES),
             memory: &memory,
             user_data_secret: &secret_name,
+            // A test runs once: its virtual machine is not started again when it powers off or crashes
+            run_once: self.spec.test.is_some(),
         });
         gnosis_vpn_client_vm::apply_virtual_machine(&client, &namespace, &name, &vm).await
+    }
+
+    /// The password to log in on the serial console of a virtual machine that is kept running after its test (`virtctl console`), kept in the
+    /// `Secret` `<name>-console`. A new random one is made the first time, and it survives a recreation of the machine. `None` when the test does not keep the machine
+    async fn ensure_console_password(&self, client: &Client, namespace: &str, owner_references: &[OwnerReference]) -> Result<Option<String>, Error> {
+        let keeps = self.spec.test.as_ref().and_then(|test| test.keep_running).unwrap_or_default() != KeepRunning::Never;
+        if !keeps {
+            return Ok(None);
+        }
+        let name = console_secret_name(&self.name_any());
+        let api: Api<Secret> = Api::namespaced(client.clone(), namespace);
+        if let Some(password) = api
+            .get_opt(&name)
+            .await?
+            .and_then(|secret| secret.data)
+            .and_then(|data| data.get(CONSOLE_PASSWORD_KEY).map(|value| String::from_utf8_lossy(&value.0).into_owned()))
+            .filter(|password| !password.is_empty())
+        {
+            return Ok(Some(password));
+        }
+        let password: String = rand::rng().sample_iter(&Alphanumeric).take(20).map(char::from).collect();
+        let secret = Secret {
+            metadata: ObjectMeta {
+                name: Some(name.clone()),
+                namespace: Some(namespace.to_owned()),
+                owner_references: Some(owner_references.to_vec()),
+                ..ObjectMeta::default()
+            },
+            type_: Some("Opaque".to_owned()),
+            string_data: Some(BTreeMap::from([
+                ("user".to_owned(), constants::GNOSIS_VPN_GUEST_USER.to_owned()),
+                (CONSOLE_PASSWORD_KEY.to_owned(), password.clone()),
+            ])),
+            ..Secret::default()
+        };
+        utils::apply(&api, &name, &secret).await?;
+        Ok(Some(password))
     }
 
     /// Creates the client: locks the identity and creates its resources
@@ -410,6 +490,16 @@ impl GnosisVPNClient {
         requeue
     }
 
+    /// The guest was powered off at the end of its test: the identity is released, and the virtual machine and its pod stay, so the logs can be read
+    pub async fn stop(&self, context_data: Arc<ContextData>) -> Result<Action, Error> {
+        let name = self.name_any();
+        self.unlock_held_identities(&context_data, None).await?;
+        context_data.send_event(self, GnosisVpnClientEventEnum::Stopped, None).await;
+        self.update_status(context_data.client.clone(), GnosisVpnClientPhaseEnum::Stopped, None).await?;
+        info!("GnosisVPNClient {name} stopped: its virtual machine was powered off and its identity is released");
+        Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY)))
+    }
+
     /// Deletes all the resources of the client and unlocks its identity
     pub async fn delete(&self, context_data: Arc<ContextData>) -> Result<Action, Error> {
         let client = context_data.client.clone();
@@ -424,7 +514,8 @@ impl GnosisVPNClient {
         gnosis_vpn_client_vm::delete_virtual_machine(&client, &namespace, &name).await?;
         gnosis_vpn_client_network_policy::delete_network_policy(&client, &name, &namespace).await?;
         let secret_api: Api<Secret> = Api::namespaced(client.clone(), &namespace);
-        utils::delete_and_wait(secret_api, &user_data_secret_name(&name)).await?;
+        utils::delete_and_wait(secret_api.clone(), &user_data_secret_name(&name)).await?;
+        utils::delete_and_wait(secret_api, &console_secret_name(&name)).await?;
         self.unlock_held_identities(&context_data, None).await?;
         context_data.send_event(self, GnosisVpnClientEventEnum::Deleted, None).await;
         resource_generics::delete_finalizer(client, self).await?;

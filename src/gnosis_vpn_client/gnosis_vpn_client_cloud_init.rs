@@ -30,6 +30,9 @@ pub struct CloudInitParams<'a> {
     pub identity_password: &'a str,
     /// A test to clone into the guest. The operator starts it later
     pub test: Option<TestParams<'a>>,
+    /// Password of the guest user, to log in on the serial console (`virtctl console`). The guest has no password, and no way in other than
+    /// the guest agent, when it is not set
+    pub console_password: Option<&'a str>,
 }
 
 /// The test that a client carries: a command of a git repository, cloned and run by the entrypoint
@@ -76,6 +79,9 @@ pub fn validate_params(params: &CloudInitParams) -> Result<(), Error> {
     }
     if let Some(test) = &params.test {
         validate_test(test)?;
+    }
+    if let Some(password) = params.console_password {
+        validate_param("console password", password, "")?;
     }
     if params.identity_file.is_empty() || !params.identity_file.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)) {
         return Err(Error::IdentityIssue("The identity file is empty or is not base64".to_owned()));
@@ -170,12 +176,15 @@ pub fn build_user_data(params: &CloudInitParams) -> Result<String, Error> {
     // A transient unit, so the image needs no unit file. It starts after cloud-init has written the identity (the deferred files), and --no-block
     // keeps this command from waiting for a unit that waits for the stage it belongs to. The output reaches the serial console, the log of the virt-launcher pod
     let runcmd = vec![START_COMMAND.to_owned()];
-    let cloud_config = json!({
+    let mut cloud_config = json!({
         "package_update": false,
         "package_upgrade": false,
         "write_files": write_files,
         "runcmd": runcmd,
     });
+    if let Some(password) = params.console_password {
+        cloud_config["chpasswd"] = json!({ "expire": false, "users": [{ "name": user, "password": password, "type": "text" }] });
+    }
     Ok(format!("#cloud-config\n{}", serde_yml::to_string(&cloud_config)?))
 }
 
@@ -193,6 +202,7 @@ mod tests {
             identity_file: "aGVsbG8=",
             identity_password: "s3cret pass: with 'quotes' and #hash",
             test: None,
+            console_password: None,
         }
     }
 
@@ -400,5 +410,27 @@ mod tests {
     fn shell_quote_closes_and_reopens_the_quotes_around_a_quote() {
         assert_eq!(shell_quote("plain"), "'plain'");
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn the_console_password_is_only_set_when_given() {
+        assert!(parsed(&params()).get("chpasswd").is_none());
+        let with = CloudInitParams {
+            console_password: Some("abc123"),
+            ..params()
+        };
+        let chpasswd = &parsed(&with)["chpasswd"];
+        assert_eq!(chpasswd["users"][0]["name"], "ubuntu");
+        assert_eq!(chpasswd["users"][0]["password"], "abc123");
+        assert_eq!(chpasswd["expire"], false);
+    }
+
+    #[test]
+    fn a_console_password_with_special_characters_is_refused() {
+        let bad = CloudInitParams {
+            console_password: Some("a b"),
+            ..params()
+        };
+        assert!(build_user_data(&bad).is_err());
     }
 }

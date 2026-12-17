@@ -85,6 +85,13 @@ spec:
                         - port
                         type: object
                       type: array
+                    keepRunning:
+                      description: 'Whether the virtual machine keeps running after the test has ended (`Never`, `OnFailure` or `Always`), so a developer can still send commands to the guest. Defaults to `Never`: it is powered off, and its pod stays Completed with its logs'
+                      enum:
+                      - Never
+                      - OnFailure
+                      - Always
+                      type: string
                   type: object
                 testSpec:
                   description: 'What is run in every client: the repository, the warmup and the command'
