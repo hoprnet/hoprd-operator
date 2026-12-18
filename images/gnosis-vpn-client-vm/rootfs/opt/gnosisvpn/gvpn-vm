@@ -13,8 +13,6 @@
 #   GNOSISVPN_USER            user that runs the client (the client refuses root)
 #   GNOSISVPN_VERSION         `snapshot`, `experimental`, a release (e.g. 1.3.0) or a pre-release build (e.g. 1.4.2+commit.1234f3e)
 #   GNOSISVPN_NETWORK         network of the identity, also the name of the folders of the client state
-#   GNOSISVPN_HOPR_BLOKLI_URL optional, URL of blokli. Empty keeps the package default
-#   GNOSISVPN_LOG_LEVEL       optional, RUST_LOG of the client. Empty keeps the package default
 #   GNOSISVPN_CLIENT_MEMORY_MAX optional, memory limit of the client service
 #   TEST_REPOSITORY, TEST_REF, TEST_COMMAND and TEST_ARGS (bash arrays: the command and its first arguments, then the arguments), TEST_TIMEOUT_SECONDS, TEST_WARMUP_SECONDS: the test, optional as a whole
 #   any exported variable of the test (GVPN_TEST_RUN, GVPN_CLIENT_INDEX, GVPN_NUM_CLIENTS...)
@@ -206,18 +204,8 @@ require_identity() {
     log "Identity found in ${dir}"
 }
 
-# The package already ships the service unit and the defaults (gnosisvpn.env), and reads /etc/gnosisvpn/gnosisvpn-dynamic.env after them: the
-# postinstall writes the blokli URL there, so the log level goes there too. It is written after the installation, which can rewrite the file.
-set_log_level() {
-    local dynamic_env=/etc/gnosisvpn/gnosisvpn-dynamic.env
-    [ -n "${GNOSISVPN_LOG_LEVEL:-}" ] || return 0
-    touch "$dynamic_env"
-    sed -i '/^RUST_LOG=/d' "$dynamic_env"
-    echo "RUST_LOG=${GNOSISVPN_LOG_LEVEL}" >> "$dynamic_env"
-    chmod 644 "$dynamic_env"
-    chown root:root "$dynamic_env"
-    log "Log level of the client: ${GNOSISVPN_LOG_LEVEL}"
-}
+# The environment of the client (spec.envVars) needs no step here: the operator writes /etc/gnosisvpn/client.env and a systemd drop-in that loads it after
+# the EnvironmentFile lines of the package, so it only takes effect when the service is restarted after the installation.
 
 # Optional memory limit of the client service (e.g. 2G), as a systemd drop-in so the package's own unit is not touched.
 set_memory_limit() {
@@ -242,16 +230,10 @@ phase_install() {
 
     log "Installing gnosisvpn package..."
     export GNOSISVPN_NETWORK
-    if [ -n "${GNOSISVPN_HOPR_BLOKLI_URL:-}" ]; then
-        export GNOSISVPN_HOPR_BLOKLI_URL
-    else
-        unset GNOSISVPN_HOPR_BLOKLI_URL
-    fi
     apt_install "$DEB_PATH"
     rm -f "$DEB_PATH"
 
-    # The log level and the memory limit only take effect after a restart
-    set_log_level
+    # The memory limit and the environment of the client (the drop-ins) only take effect after a restart
     set_memory_limit
     systemctl daemon-reload
     systemctl restart gnosisvpn.service

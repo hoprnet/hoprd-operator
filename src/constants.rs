@@ -26,6 +26,9 @@ pub const GNOSIS_VPN_CLIENT_COMPONENT: &str = "gnosis-vpn-client";
 pub const GNOSIS_VPN_INSTALL_TIMEOUT_SECONDS: i64 = 900;
 /// Label of the `GnosisVPNClient`s of a `GnosisVPNTestRun`, with the name of the run as value
 pub const LABEL_TEST_RUN: &str = "hoprnet.org/test-run";
+pub const LABEL_TEST_SCENARIO: &str = "hoprnet.org/test-scenario";
+/// The OTLP collector only accepts the traffic of the pods with this label (its NetworkPolicy `hoprnet-collector-allow-otlp-senders`)
+pub const LABEL_OPENTELEMETRY_ACCESS: &str = "network-policy.hoprnet.org/opentelemetry";
 /// Extra seconds that a run is given on top of the install, warmup and script limits before it is failed
 pub const GNOSIS_VPN_TEST_RUN_MARGIN_SECONDS: i64 = 300;
 /// User of the guest that runs the Gnosis VPN client. The client refuses to run as root

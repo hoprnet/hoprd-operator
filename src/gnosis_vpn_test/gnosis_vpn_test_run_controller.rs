@@ -124,7 +124,10 @@ pub fn build_client(test_run: &GnosisVPNTestRun, scenario: &GnosisVPNTestScenari
     });
     let mut client = GnosisVPNClient::new(&client_name(&test_run_name, index), spec);
     client.metadata.namespace = test_run.namespace();
-    client.metadata.labels = Some(BTreeMap::from([(constants::LABEL_TEST_RUN.to_owned(), test_run_name)]));
+    client.metadata.labels = Some(BTreeMap::from([
+        (constants::LABEL_TEST_RUN.to_owned(), test_run_name),
+        (constants::LABEL_TEST_SCENARIO.to_owned(), scenario.name_any()),
+    ]));
     // The client is owned by the run: deleting the run deletes its clients, and the clients release their identities
     client.metadata.owner_references = test_run.controller_owner_ref(&()).map(|owner| vec![owner]);
     client
@@ -623,6 +626,7 @@ mod tests {
         assert_eq!(env.get("GVPN_CLIENT_INDEX").map(String::as_str), Some("2"));
         assert_eq!(env.get("GVPN_NUM_CLIENTS").map(String::as_str), Some("3"));
         assert_eq!(client.labels().get(constants::LABEL_TEST_RUN).map(String::as_str), Some("run-1"));
+        assert_eq!(client.labels().get(constants::LABEL_TEST_SCENARIO).map(String::as_str), Some(scenario().name_any().as_str()));
     }
 
     #[test]

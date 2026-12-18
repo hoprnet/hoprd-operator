@@ -36,6 +36,10 @@ pub struct VmParams<'a> {
     pub user_data_secret: &'a str,
     /// A virtual machine that runs once (a test) is not started again when it stops. The others are always running
     pub run_once: bool,
+    /// Labels that a node needs to run the VM. Empty means any node
+    pub node_selector: BTreeMap<String, String>,
+    /// A Kubernetes `affinity` for the pod of the VM, as the user wrote it
+    pub affinity: Option<Value>,
 }
 
 /// Builds the `VirtualMachine`.
@@ -45,7 +49,7 @@ pub struct VmParams<'a> {
 /// - The root disk is a containerDisk, so it is ephemeral: nothing survives the VM, the identity is injected on every boot.
 /// - `logSerialConsole` makes KubeVirt expose the serial console of the guest as the logs of the virt-launcher pod.
 pub fn build_virtual_machine(params: &VmParams) -> Value {
-    json!({
+    let mut vm = json!({
         "apiVersion": "kubevirt.io/v1",
         "kind": "VirtualMachine",
         "metadata": {
@@ -81,7 +85,16 @@ pub fn build_virtual_machine(params: &VmParams) -> Value {
                 },
             },
         },
-    })
+    });
+    // Where the VM may run. Both are left out when they are not set, so KubeVirt keeps its default scheduling
+    let pod_spec = &mut vm["spec"]["template"]["spec"];
+    if !params.node_selector.is_empty() {
+        pod_spec["nodeSelector"] = json!(params.node_selector);
+    }
+    if let Some(affinity) = &params.affinity {
+        pod_spec["affinity"] = affinity.clone();
+    }
+    vm
 }
 
 /// Server-side applies the VirtualMachine, so the creation is idempotent
@@ -157,7 +170,32 @@ mod tests {
             memory: "4Gi",
             user_data_secret: "client-1-cloud-init",
             run_once: false,
+            node_selector: BTreeMap::new(),
+            affinity: None,
         }
+    }
+
+    #[test]
+    fn the_vm_can_run_on_any_node_unless_it_is_told_where() {
+        let vm = build_virtual_machine(&params());
+        let pod = &vm["spec"]["template"]["spec"];
+        assert!(pod.get("nodeSelector").is_none() && pod.get("affinity").is_none());
+    }
+
+    #[test]
+    fn the_node_selector_and_the_affinity_go_to_the_pod_of_the_vm() {
+        let affinity = json!({ "nodeAffinity": { "requiredDuringSchedulingIgnoredDuringExecution": { "nodeSelectorTerms": [
+            { "matchExpressions": [{ "key": "pool", "operator": "In", "values": ["vms", "vms-large"] }] }
+        ] } } });
+        let vm = build_virtual_machine(&VmParams {
+            node_selector: BTreeMap::from([("pool".to_owned(), "vms".to_owned())]),
+            affinity: Some(affinity.clone()),
+            ..params()
+        });
+        let pod = &vm["spec"]["template"]["spec"];
+        assert_eq!(pod["nodeSelector"]["pool"], "vms");
+        assert_eq!(pod["affinity"], affinity);
+        assert!(pod["domain"]["cpu"].is_object(), "the rest of the pod stays");
     }
 
     #[test]

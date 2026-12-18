@@ -40,14 +40,6 @@ spec:
                 client:
                   description: The Gnosis VPN client of each virtual machine. Its identity is picked by the operator. All its fields are optional
                   properties:
-                    blokliUrl:
-                      description: URL of blokli. The default of the operator configuration is used when it is not set
-                      pattern: '^https?://[A-Za-z0-9:/._-]+$'
-                      type: string
-                    logLevel:
-                      description: RUST_LOG of the client. Defaults to info
-                      pattern: '^[A-Za-z0-9,=_:]+$'
-                      type: string
                     clientMemoryMax:
                       description: Memory limit of the Gnosis VPN client service inside the guest, e.g. 2G. No limit when it is not set
                       pattern: '^[A-Za-z0-9]+$'
@@ -66,6 +58,15 @@ spec:
                         image:
                           description: containerDisk image of the guest, an Ubuntu cloud image. The default of the operator configuration is used when it is not set
                           type: string
+                        nodeSelector:
+                          additionalProperties:
+                            type: string
+                          description: Labels that a Kubernetes node must have to run the virtual machine (the nodeSelector of its pod). All of them must match. It can run on any node when it is not set
+                          type: object
+                        affinity:
+                          description: 'Scheduling rules of the virtual machine: a Kubernetes affinity (nodeAffinity, podAffinity, podAntiAffinity), copied as it is to the pod of the VM. It allows what nodeSelector cannot say, such as several accepted values or a preference. Kubernetes validates it when the VM is created'
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
                       type: object
                     ingressPorts:
                       description: Ports that accept ingress traffic from anywhere
@@ -92,6 +93,12 @@ spec:
                       - OnFailure
                       - Always
                       type: string
+                    envVars:
+                      additionalProperties:
+                        type: string
+                      description: Environment variables of the Gnosis VPN client service, such as OTEL_EXPORTER_OTLP_ENDPOINT to make it export its metrics. Every run of the scenario gets them
+                      maxProperties: 64
+                      type: object
                   type: object
                 testSpec:
                   description: 'What is run in every client: the repository, the warmup and the command'

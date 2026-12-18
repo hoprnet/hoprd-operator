@@ -54,18 +54,16 @@ spec:
                   description: Version of the Gnosis VPN client package. `snapshot`, `experimental`, a release such as 1.3.0 or a published pre-release build such as 1.4.2+commit.1234f3e or 1.4.2+pr.1234 (`-` is accepted instead of `+`)
                   pattern: '^[A-Za-z0-9._+-]+$'
                   type: string
-                blokliUrl:
-                  description: URL of blokli (GNOSISVPN_HOPR_BLOKLI_URL). The default of the operator configuration is used when it is not set
-                  pattern: '^https?://[A-Za-z0-9:/._-]+$'
-                  type: string
-                logLevel:
-                  description: RUST_LOG of the client. Defaults to info
-                  pattern: '^[A-Za-z0-9,=_:]+$'
-                  type: string
                 clientMemoryMax:
                   description: Memory limit (systemd MemoryMax) of the Gnosis VPN client service inside the guest, e.g. 2G. No limit when it is not set
                   pattern: '^[A-Za-z0-9]+$'
                   type: string
+                envVars:
+                  additionalProperties:
+                    type: string
+                  description: Environment variables of the Gnosis VPN client service, to configure it without a field of this resource for each setting. For example OTEL_EXPORTER_OTLP_ENDPOINT makes it export its metrics over OTLP/HTTP. When a variable names an OTLP endpoint the operator also labels the pod, so the collector accepts it, and adds to OTEL_RESOURCE_ATTRIBUTES the attributes that identify the client
+                  maxProperties: 64
+                  type: object
                 vm:
                   description: Size and image of the virtual machine
                   properties:
@@ -80,6 +78,15 @@ spec:
                     image:
                       description: containerDisk image of the guest, an Ubuntu cloud image. The default of the operator configuration is used when it is not set
                       type: string
+                    nodeSelector:
+                      additionalProperties:
+                        type: string
+                      description: Labels that a Kubernetes node must have to run the virtual machine (the nodeSelector of its pod). All of them must match. It can run on any node when it is not set
+                      type: object
+                    affinity:
+                      description: 'Scheduling rules of the virtual machine: a Kubernetes affinity (nodeAffinity, podAffinity, podAntiAffinity), copied as it is to the pod of the VM. It allows what nodeSelector cannot say, such as several accepted values or a preference. Kubernetes validates it when the VM is created'
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                   type: object
                 ingressPorts:
                   description: Ports that accept ingress traffic from anywhere, which the VPN traffic needs. Nothing can connect to the VM when it is not set

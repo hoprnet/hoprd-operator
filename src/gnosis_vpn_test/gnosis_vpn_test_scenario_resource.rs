@@ -3,6 +3,7 @@ use crate::model::Error;
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Most clients (virtual machines) a test may ask for
 pub const MAX_REPLICAS: u32 = 50;
@@ -51,10 +52,6 @@ pub struct GnosisVpnTestScenarioSpec {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ScenarioClientSpec {
-    /// URL of blokli. The default of the operator configuration is used when it is not set
-    pub blokli_url: Option<String>,
-    /// `RUST_LOG` of the client. Defaults to `info`
-    pub log_level: Option<String>,
     /// Memory limit of the Gnosis VPN client service inside the guest, e.g. `2G`. No limit when it is not set
     pub client_memory_max: Option<String>,
     /// Size and image of the virtual machine
@@ -64,6 +61,9 @@ pub struct ScenarioClientSpec {
     /// Whether the virtual machine keeps running after the test has ended (`Never`, `OnFailure` or `Always`), so a developer can still send commands to
     /// the guest. Defaults to `Never`: it is powered off, and its pod stays `Completed` with its logs. The run can set it as well
     pub keep_running: Option<KeepRunning>,
+    /// Environment variables of the Gnosis VPN client service, such as `OTEL_EXPORTER_OTLP_ENDPOINT` to make it export its metrics. Every run of the
+    /// scenario gets them
+    pub env_vars: Option<BTreeMap<String, String>>,
 }
 
 /// The test of a scenario
@@ -183,12 +183,11 @@ impl GnosisVpnTestScenarioSpec {
             identity_pool_name: identity_pool_name.to_owned(),
             identity_name: None,
             version: version.to_owned(),
-            blokli_url: self.client.blokli_url.clone(),
-            log_level: self.client.log_level.clone(),
             client_memory_max: self.client.client_memory_max.clone(),
             vm: self.client.vm.clone(),
             ingress_ports: self.client.ingress_ports.clone(),
             test: None,
+            env_vars: self.client.env_vars.clone(),
         }
     }
 }
@@ -311,12 +310,12 @@ mod tests {
     #[test]
     fn the_client_spec_of_a_replica_has_the_pool_the_version_of_the_run_and_leaves_the_identity_to_the_client() {
         let mut test = spec();
-        test.client.log_level = Some("debug".to_owned());
+        test.client.env_vars = Some(BTreeMap::from([("RUST_LOG".to_owned(), "debug".to_owned())]));
         let client = test.client_spec("piz-palu-prod", "1.4.2");
         assert_eq!(
             (client.identity_pool_name.as_str(), client.identity_name.as_deref(), client.version.as_str()),
             ("piz-palu-prod", None, "1.4.2")
         );
-        assert_eq!(client.log_level.as_deref(), Some("debug"));
+        assert_eq!(client.env_vars.as_ref().and_then(|env| env.get("RUST_LOG")).map(String::as_str), Some("debug"));
     }
 }

@@ -7,6 +7,12 @@ use serde_json::{json, Value};
 pub const GVPN_VM_PATH: &str = "/opt/gnosisvpn/gvpn-vm";
 /// Inputs of the entrypoint, written by the user-data: the installation and, when the client has a test, the test
 pub const VM_ENV_PATH: &str = "/etc/gnosisvpn/vm.env";
+/// `NAME=value` lines for the environment of the client service (`spec.envVars`). It is the operator's own file: the package owns
+/// `gnosisvpn.env` and `gnosisvpn-dynamic.env`, and its postinstall rewrites the second one
+pub const CLIENT_ENV_PATH: &str = "/etc/gnosisvpn/client.env";
+/// Drop-in of the service unit that loads `CLIENT_ENV_PATH`. A drop-in is read after the unit file, so its variables win over those of the
+/// `EnvironmentFile` lines of the package, and nothing has to be merged into them
+pub const CLIENT_ENV_DROP_IN_PATH: &str = "/etc/systemd/system/gnosisvpn.service.d/10-client-env.conf";
 /// Starts the entrypoint as a transient systemd unit instead of running it in the `runcmd` itself. Why:
 /// - cloud-init finishes in seconds. A direct call keeps `cloud-final.service` (and `cloud-init status --wait`) busy for the whole install and test, up to hours
 /// - the run has its own cgroup, so it and its children (the log forwarder) do not depend on the lifetime of the cloud-init stage
@@ -22,8 +28,6 @@ pub struct CloudInitParams<'a> {
     pub network: &'a str,
     /// `snapshot`, `experimental` or a release of the package
     pub version: &'a str,
-    pub blokli_url: Option<&'a str>,
-    pub log_level: &'a str,
     pub client_memory_max: Option<&'a str>,
     /// Content of the `.hopr-id` file of the identity, base64 encoded as it is stored in the `IdentityHoprd`
     pub identity_file: &'a str,
@@ -33,6 +37,8 @@ pub struct CloudInitParams<'a> {
     /// Password of the guest user, to log in on the serial console (`virtctl console`). The guest has no password, and no way in other than
     /// the guest agent, when it is not set
     pub console_password: Option<&'a str>,
+    /// Environment variables of the Gnosis VPN client service (name and value), such as the `OTEL_*` ones that make it export its metrics
+    pub client_env: &'a [(String, String)],
 }
 
 /// The test that a client carries: a command of a git repository, cloned and run by the entrypoint
@@ -64,16 +70,36 @@ pub fn validate_param(name: &str, value: &str, extra_allowed: &str) -> Result<()
     Ok(())
 }
 
+pub const MAX_CLIENT_ENV_VARS: usize = 64;
+const MAX_CLIENT_ENV_VALUE: usize = 1024;
+
+/// The variables end up in an `EnvironmentFile` of systemd, which reads quotes and backslashes in its own way, so the values are plain printable
+/// ASCII without them. Nothing is evaluated by a shell
+pub fn validate_client_env(env: &[(String, String)]) -> Result<(), Error> {
+    if env.len() > MAX_CLIENT_ENV_VARS {
+        return Err(Error::UserInputError(format!("spec.envVars has {} variables, at most {MAX_CLIENT_ENV_VARS} are accepted", env.len())));
+    }
+    for (name, value) in env {
+        let valid_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid_name {
+            return Err(Error::UserInputError(format!(
+                "Invalid spec.envVars name '{name}': letters, digits and '_', and it does not start with a digit"
+            )));
+        }
+        let valid_value = !value.is_empty() && value.len() <= MAX_CLIENT_ENV_VALUE && value.chars().all(|c| (' '..='~').contains(&c) && !"\"'\\".contains(c));
+        if !valid_value {
+            return Err(Error::UserInputError(format!(
+                "Invalid spec.envVars value of '{name}': 1 to {MAX_CLIENT_ENV_VALUE} printable ASCII characters, without quotes or backslashes"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_params(params: &CloudInitParams) -> Result<(), Error> {
     validate_param("network", params.network, "-")?;
     validate_param("version", params.version, ".-_+")?;
-    validate_param("logLevel", params.log_level, ",=_:")?;
-    if let Some(url) = params.blokli_url {
-        validate_param("blokliUrl", url, ":/.-_")?;
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            return Err(Error::UserInputError(format!("Invalid blokliUrl '{url}': it must start with http:// or https://")));
-        }
-    }
+    validate_client_env(params.client_env)?;
     if let Some(client_memory_max) = params.client_memory_max {
         validate_param("clientMemoryMax", client_memory_max, "")?;
     }
@@ -129,8 +155,6 @@ fn install_env(params: &CloudInitParams) -> String {
         Some(("GNOSISVPN_USER", constants::GNOSIS_VPN_GUEST_USER)),
         Some(("GNOSISVPN_VERSION", params.version)),
         Some(("GNOSISVPN_NETWORK", params.network)),
-        Some(("GNOSISVPN_LOG_LEVEL", params.log_level)),
-        params.blokli_url.map(|url| ("GNOSISVPN_HOPR_BLOKLI_URL", url)),
         params.client_memory_max.map(|max| ("GNOSISVPN_CLIENT_MEMORY_MAX", max)),
     ]
     .into_iter()
@@ -168,11 +192,17 @@ pub fn build_user_data(params: &CloudInitParams) -> Result<String, Error> {
     if let Some(test) = &params.test {
         vm_env.push_str(&test_env(test));
     }
-    let write_files = vec![
+    let mut write_files = vec![
         file(VM_ENV_PATH, "0644", &vm_env, None, None),
         file(&format!("{state_dir}/hopr.id"), "0600", params.identity_file, Some(&owner), Some("b64")),
         file(&format!("{state_dir}/hopr.pass"), "0600", params.identity_password, Some(&owner), None),
     ];
+    if !params.client_env.is_empty() {
+        // Only root reads the variables: the values can be secrets. The service unit loads them through the drop-in
+        let content: String = params.client_env.iter().map(|(name, value)| format!("{name}={value}\n")).collect();
+        write_files.push(file(CLIENT_ENV_PATH, "0600", &content, None, None));
+        write_files.push(file(CLIENT_ENV_DROP_IN_PATH, "0644", &format!("[Service]\nEnvironmentFile={CLIENT_ENV_PATH}\n"), None, None));
+    }
     // A transient unit, so the image needs no unit file. It starts after cloud-init has written the identity (the deferred files), and --no-block
     // keeps this command from waiting for a unit that waits for the stage it belongs to. The output reaches the serial console, the log of the virt-launcher pod
     let runcmd = vec![START_COMMAND.to_owned()];
@@ -196,12 +226,11 @@ mod tests {
         CloudInitParams {
             network: "piz-palu-prod",
             version: "snapshot",
-            blokli_url: Some("https://blokli.piz-palu.gnosisvpn.io"),
-            log_level: "info",
             client_memory_max: None,
             identity_file: "aGVsbG8=",
             identity_password: "s3cret pass: with 'quotes' and #hash",
             test: None,
+            client_env: &[],
             console_password: None,
         }
     }
@@ -258,15 +287,12 @@ mod tests {
     }
 
     #[test]
-    fn the_install_env_carries_the_network_and_the_optional_values() {
+    fn the_install_env_carries_the_network_and_the_version_and_leaves_the_rest_to_the_package() {
         let env = content_of(&parsed(&params()), VM_ENV_PATH);
         assert!(env.contains("GNOSISVPN_NETWORK='piz-palu-prod'"));
         assert!(env.contains("GNOSISVPN_VERSION='snapshot'"));
-        assert!(env.contains("GNOSISVPN_HOPR_BLOKLI_URL='https://blokli.piz-palu.gnosisvpn.io'"));
-        let mut without_blokli = params();
-        without_blokli.blokli_url = None;
-        let env = content_of(&parsed(&without_blokli), VM_ENV_PATH);
-        assert!(!env.contains("BLOKLI"));
+        // The package derives the blokli URL from the network and ships the log level: a client sets them with spec.envVars
+        assert!(!env.contains("BLOKLI") && !env.contains("LOG_LEVEL"), "{env}");
     }
 
     #[test]
@@ -279,8 +305,48 @@ mod tests {
     }
 
     #[test]
-    fn the_log_level_goes_in_the_install_env() {
-        assert!(content_of(&parsed(&params()), VM_ENV_PATH).contains("GNOSISVPN_LOG_LEVEL='info'"));
+    fn the_client_environment_goes_to_its_own_root_only_file_and_only_when_there_is_one() {
+        let written = |config: &Value, path: &str| config["write_files"].as_array().unwrap().iter().any(|f| f["path"] == path);
+        let config = parsed(&params());
+        assert!(!written(&config, CLIENT_ENV_PATH) && !written(&config, CLIENT_ENV_DROP_IN_PATH));
+
+        let env = [
+            ("OTEL_EXPORTER_OTLP_ENDPOINT".to_owned(), "http://collector:4318".to_owned()),
+            ("OTEL_RESOURCE_ATTRIBUTES".to_owned(), "network=n,client=c-0".to_owned()),
+        ];
+        let mut with = params();
+        with.client_env = &env;
+        let config = parsed(&with);
+        let file = config["write_files"].as_array().unwrap().iter().find(|f| f["path"] == CLIENT_ENV_PATH).expect("written");
+        assert_eq!(file["permissions"], "0600");
+        assert_eq!(
+            content_of(&config, CLIENT_ENV_PATH),
+            "OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318\nOTEL_RESOURCE_ATTRIBUTES=network=n,client=c-0\n"
+        );
+        assert_eq!(content_of(&config, CLIENT_ENV_DROP_IN_PATH), "[Service]\nEnvironmentFile=/etc/gnosisvpn/client.env\n");
+        assert!(!content_of(&config, VM_ENV_PATH).contains("OTEL"), "the install env stays free of it");
+    }
+
+    #[test]
+    fn the_names_and_values_of_the_client_environment_are_checked() {
+        let bad = [
+            ("1BAD", "x"),
+            ("BAD-NAME", "x"),
+            ("", "x"),
+            ("NAME", ""),
+            ("NAME", "it's"),
+            ("NAME", "a\"b"),
+            ("NAME", "a\\b"),
+            ("NAME", "line\nbreak"),
+        ];
+        for (name, value) in bad {
+            let env = [(name.to_owned(), value.to_owned())];
+            assert!(validate_client_env(&env).is_err(), "{name}={value:?}");
+        }
+        let good = [("OTEL_X".to_owned(), "http://c:4318/v1?a=b,c=d %20 $HOME".to_owned()), ("_lower1".to_owned(), "1".to_owned())];
+        assert!(validate_client_env(&good).is_ok());
+        let many: Vec<(String, String)> = (0..=MAX_CLIENT_ENV_VARS).map(|i| (format!("V{i}"), "1".to_owned())).collect();
+        assert!(validate_client_env(&many).is_err());
     }
 
     #[test]
@@ -316,12 +382,6 @@ mod tests {
             p.version = bad;
             assert!(build_user_data(&p).is_err(), "version {bad}");
         }
-        let mut p = params();
-        p.blokli_url = Some("ftp://x");
-        assert!(build_user_data(&p).is_err());
-        let mut p = params();
-        p.blokli_url = Some("https://x'; rm -rf /");
-        assert!(build_user_data(&p).is_err());
         let mut p = params();
         p.identity_file = "not base64!";
         assert!(build_user_data(&p).is_err());

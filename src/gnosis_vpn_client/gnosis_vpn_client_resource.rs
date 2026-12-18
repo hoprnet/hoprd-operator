@@ -25,7 +25,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{error, info, warn};
 
-const DEFAULT_LOG_LEVEL: &str = "info";
 const DEFAULT_CPU_CORES: u32 = 2;
 const DEFAULT_MEMORY: &str = "4Gi";
 
@@ -42,10 +41,6 @@ pub struct GnosisVpnClientSpec {
     pub identity_name: Option<String>,
     /// Version of the Gnosis VPN client package: `snapshot`, `experimental` or a release such as `1.3.0`
     pub version: String,
-    /// URL of blokli (`GNOSISVPN_HOPR_BLOKLI_URL`). The default of the operator configuration is used when it is not set
-    pub blokli_url: Option<String>,
-    /// `RUST_LOG` of the client. Defaults to `info`
-    pub log_level: Option<String>,
     /// Memory limit (systemd `MemoryMax`) of the Gnosis VPN client service inside the guest, not the size of the VM (see `vm.memory`), e.g. `2G`. No limit when it is not set
     pub client_memory_max: Option<String>,
     /// Size and image of the virtual machine
@@ -54,6 +49,44 @@ pub struct GnosisVpnClientSpec {
     pub ingress_ports: Option<Vec<IngressPort>>,
     /// Test that the VM clones at boot and runs when the operator starts it
     pub test: Option<GnosisVpnClientTestSpec>,
+    /// Environment variables of the Gnosis VPN client service, to configure it without a field of this resource for each setting. For example,
+    /// `OTEL_EXPORTER_OTLP_ENDPOINT` makes it export its metrics over OTLP/HTTP. When a variable names an OTLP endpoint the operator also labels the
+    /// pod, so the collector accepts it, and adds to `OTEL_RESOURCE_ATTRIBUTES` the attributes that identify the client (the ones you set stay)
+    pub env_vars: Option<BTreeMap<String, String>>,
+}
+
+/// Whether the environment of the client makes it export its metrics over OTLP
+fn exports_metrics(env: &BTreeMap<String, String>) -> bool {
+    ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"]
+        .iter()
+        .any(|name| env.get(*name).is_some_and(|value| !value.trim().is_empty()))
+}
+
+/// Labels of the VM and of its pod. The OTLP collector only accepts the traffic of the pods that carry `LABEL_OPENTELEMETRY_ACCESS`, so the pod of a
+/// client that exports its metrics needs it
+fn vm_pod_labels(mut labels: BTreeMap<String, String>, exports_metrics: bool) -> BTreeMap<String, String> {
+    if exports_metrics {
+        labels.insert(constants::LABEL_OPENTELEMETRY_ACCESS.to_owned(), "enabled".to_owned());
+    }
+    labels
+}
+
+/// `OTEL_RESOURCE_ATTRIBUTES` with the attributes of the user and then ours, except those the user already set
+fn merge_resource_attributes(user: Option<&str>, ours: &[(&str, String)]) -> String {
+    let mut attributes: Vec<String> = user
+        .into_iter()
+        .flat_map(|user| user.split(','))
+        .map(str::trim)
+        .filter(|attribute| !attribute.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let set_by_user: Vec<String> = attributes.iter().map(|attribute| attribute.split('=').next().unwrap_or_default().to_owned()).collect();
+    for (name, value) in ours {
+        if !value.is_empty() && !set_by_user.iter().any(|set| set == name) {
+            attributes.push(format!("{name}={value}"));
+        }
+    }
+    attributes.join(",")
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, JsonSchema, Default)]
@@ -111,6 +144,17 @@ pub struct GnosisVpnClientVmSpec {
     pub memory: Option<String>,
     /// containerDisk image of the guest, an Ubuntu cloud image. The default of the operator configuration is used when it is not set
     pub image: Option<String>,
+    /// Labels that a Kubernetes node must have to run the virtual machine (the `nodeSelector` of its pod). All of them must match. It can run on any node when it is not set
+    pub node_selector: Option<BTreeMap<String, String>>,
+    /// Scheduling rules of the virtual machine: a Kubernetes `affinity` (`nodeAffinity`, `podAffinity`, `podAntiAffinity`), copied as it is to the pod of
+    /// the VM. It allows what `nodeSelector` cannot say, such as several accepted values or a preference. Kubernetes validates it when the VM is created
+    #[schemars(schema_with = "free_form_object")]
+    pub affinity: Option<serde_json::Value>,
+}
+
+/// An object of any shape, which Kubernetes validates (`x-kubernetes-preserve-unknown-fields`)
+fn free_form_object(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "object", "x-kubernetes-preserve-unknown-fields": true })
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, JsonSchema)]
@@ -235,6 +279,16 @@ impl GnosisVPNClient {
                 return Err(Error::UserInputError(format!("Invalid spec.vm.memory '{memory}': use <number>Mi or <number>Gi")));
             }
         }
+        let env_vars: Vec<(String, String)> = self.spec.env_vars.iter().flatten().map(|(name, value)| (name.clone(), value.clone())).collect();
+        gnosis_vpn_client_cloud_init::validate_client_env(&env_vars)?;
+        for (label, value) in vm.node_selector.iter().flatten() {
+            if label.is_empty() || label.len() > 253 || value.len() > 63 {
+                return Err(Error::UserInputError(format!("Invalid spec.vm.nodeSelector entry '{label}': '{value}'")));
+            }
+        }
+        if vm.affinity.as_ref().is_some_and(|affinity| !affinity.is_object()) {
+            return Err(Error::UserInputError("spec.vm.affinity must be an object, such as { nodeAffinity: ... }".to_owned()));
+        }
         for port in self.spec.ingress_ports.iter().flatten() {
             if !["TCP", "UDP"].contains(&port.protocol.as_str()) || port.port == 0 {
                 return Err(Error::UserInputError(format!(
@@ -251,6 +305,39 @@ impl GnosisVPNClient {
         labels.insert(constants::LABEL_KUBERNETES_IDENTITY_POOL.to_owned(), identity_pool.name_any());
         labels.insert(constants::LABEL_NODE_NETWORK.to_owned(), identity_pool.spec.network.clone());
         labels
+    }
+
+    /// The environment of the client service: `spec.envVars`. When it makes the client export its metrics, `OTEL_RESOURCE_ATTRIBUTES` also carries
+    /// what identifies this client. They are the labels that `HOPRD_OTEL_EXPORT_LABELS` gives to hoprd (with the same names), so a dashboard can join
+    /// the client with its node, and the name of the client, of its test scenario and of its test run
+    fn client_env(&self, identity_pool: &IdentityPool, identity: &IdentityHoprd, labels: &BTreeMap<String, String>) -> Vec<(String, String)> {
+        let mut env = self.spec.env_vars.clone().unwrap_or_default();
+        if exports_metrics(&env) {
+            let mut ours: Vec<(&str, String)> = vec![
+                ("network", identity_pool.spec.network.clone()),
+                ("identity_pool", identity_pool.name_any()),
+                ("node_address", identity.spec.node_address.clone()),
+                ("safe_address", identity.spec.safe_address.clone()),
+                ("gnosisvpn_client", self.name_any()),
+            ];
+            for (attribute, label) in [
+                ("app_kubernetes_io_name", constants::LABEL_KUBERNETES_NAME),
+                ("app_kubernetes_io_instance", constants::LABEL_KUBERNETES_INSTANCE),
+                ("app_kubernetes_io_component", constants::LABEL_KUBERNETES_COMPONENT),
+            ] {
+                if let Some(value) = labels.get(label) {
+                    ours.push((attribute, value.clone()));
+                }
+            }
+            for (attribute, label) in [("gnosisvpn_test_scenario", constants::LABEL_TEST_SCENARIO), ("gnosisvpn_test_run", constants::LABEL_TEST_RUN)] {
+                if let Some(value) = self.labels().get(label) {
+                    ours.push((attribute, value.clone()));
+                }
+            }
+            let merged = merge_resource_attributes(env.get("OTEL_RESOURCE_ATTRIBUTES").map(String::as_str), &ours);
+            env.insert("OTEL_RESOURCE_ATTRIBUTES".to_owned(), merged);
+        }
+        env.into_iter().collect()
     }
 
     fn owner_references(&self) -> Result<Vec<OwnerReference>, Error> {
@@ -278,15 +365,16 @@ impl GnosisVPNClient {
             .map(|env| env.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
             .unwrap_or_default();
         let console_password = self.ensure_console_password(&client, &namespace, &owner_references).await?;
+        let labels = self.pod_labels(&identity_pool);
+        let client_env = self.client_env(&identity_pool, identity, &labels);
         let user_data = gnosis_vpn_client_cloud_init::build_user_data(&CloudInitParams {
             network: &identity_pool.spec.network,
             version: &self.spec.version,
-            blokli_url: self.spec.blokli_url.as_deref().or(defaults.blokli_url.as_deref()).filter(|url| !url.is_empty()),
-            log_level: self.spec.log_level.as_deref().unwrap_or(DEFAULT_LOG_LEVEL),
             client_memory_max: self.spec.client_memory_max.as_deref(),
             identity_file: &identity.spec.identity_file,
             identity_password: &password,
             console_password: console_password.as_deref(),
+            client_env: &client_env,
             test: test.as_ref().map(|test| TestParams {
                 repository: &test.repository,
                 git_ref: &test.git_ref,
@@ -297,7 +385,6 @@ impl GnosisVPNClient {
                 env: &test_env,
             }),
         })?;
-        let labels = self.pod_labels(&identity_pool);
 
         let secret_name = user_data_secret_name(&name);
         let secret = Secret {
@@ -321,15 +408,18 @@ impl GnosisVPNClient {
 
         let image = vm_spec.image.unwrap_or_else(|| defaults.image.clone());
         let memory = vm_spec.memory.unwrap_or_else(|| DEFAULT_MEMORY.to_owned());
+        let vm_labels = vm_pod_labels(labels, self.spec.env_vars.as_ref().is_some_and(exports_metrics));
         let vm = gnosis_vpn_client_vm::build_virtual_machine(&VmParams {
             name: &name,
             namespace: &namespace,
-            labels,
+            labels: vm_labels,
             owner_references,
             image: &image,
             cpu_cores: vm_spec.cpu_cores.unwrap_or(DEFAULT_CPU_CORES),
             memory: &memory,
             user_data_secret: &secret_name,
+            node_selector: vm_spec.node_selector.clone().unwrap_or_default(),
+            affinity: vm_spec.affinity.clone(),
             // A test runs once: its virtual machine is not started again when it powers off or crashes
             run_once: self.spec.test.is_some(),
         });
@@ -629,6 +719,89 @@ mod tests {
         let mut client = GnosisVPNClient::default();
         client.metadata.name = Some("client-1".to_owned());
         client
+    }
+
+    fn exporting_client() -> (GnosisVPNClient, IdentityPool, IdentityHoprd, BTreeMap<String, String>) {
+        use crate::identity_hoprd::identity_hoprd_resource::IdentityHoprdSpec;
+        use crate::identity_pool::identity_pool_resource::IdentityPoolSpec;
+        let pool = IdentityPool::new(
+            "pool-1",
+            IdentityPoolSpec {
+                network: "piz-palu-prod".to_owned(),
+                ..IdentityPoolSpec::default()
+            },
+        );
+        let identity = IdentityHoprd::new(
+            "id-1",
+            IdentityHoprdSpec {
+                node_address: "0xnode".to_owned(),
+                safe_address: "0xsafe".to_owned(),
+                ..IdentityHoprdSpec::default()
+            },
+        );
+        let mut client = client();
+        client.metadata.labels = Some(BTreeMap::from([
+            (constants::LABEL_TEST_SCENARIO.to_owned(), "basic-quick".to_owned()),
+            (constants::LABEL_TEST_RUN.to_owned(), "basic-quick-x1".to_owned()),
+        ]));
+        let labels = client.pod_labels(&pool);
+        (client, pool, identity, labels)
+    }
+
+    #[test]
+    fn the_environment_of_the_client_is_what_the_resource_sets() {
+        let (mut client, pool, identity, labels) = exporting_client();
+        assert!(client.client_env(&pool, &identity, &labels).is_empty());
+
+        client.spec.env_vars = Some(BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]));
+        assert_eq!(
+            client.client_env(&pool, &identity, &labels),
+            vec![("RUST_BACKTRACE".to_owned(), "1".to_owned())],
+            "nothing is added when it does not export"
+        );
+    }
+
+    #[test]
+    fn a_client_that_exports_metrics_is_identified_by_its_resource_attributes() {
+        let (mut client, pool, identity, labels) = exporting_client();
+        client.spec.env_vars = Some(BTreeMap::from([("OTEL_EXPORTER_OTLP_ENDPOINT".to_owned(), "http://collector:4318".to_owned())]));
+        let env: BTreeMap<String, String> = client.client_env(&pool, &identity, &labels).into_iter().collect();
+        assert_eq!(env.get("OTEL_EXPORTER_OTLP_ENDPOINT").map(String::as_str), Some("http://collector:4318"));
+        let attributes = env.get("OTEL_RESOURCE_ATTRIBUTES").expect("attributes");
+        for expected in [
+            "network=piz-palu-prod",
+            "node_address=0xnode",
+            "gnosisvpn_client=client-1",
+            "gnosisvpn_test_scenario=basic-quick",
+            "gnosisvpn_test_run=basic-quick-x1",
+        ] {
+            assert!(attributes.split(',').any(|attribute| attribute == expected), "{expected} in {attributes}");
+        }
+    }
+
+    #[test]
+    fn the_resource_attributes_of_the_user_come_first_and_are_not_overridden() {
+        let ours = [("network", "piz-palu-prod".to_owned()), ("gnosisvpn_client", "client-1".to_owned()), ("empty", String::new())];
+        assert_eq!(merge_resource_attributes(None, &ours), "network=piz-palu-prod,gnosisvpn_client=client-1");
+        assert_eq!(merge_resource_attributes(Some("team=core, network=mine"), &ours), "team=core,network=mine,gnosisvpn_client=client-1");
+    }
+
+    #[test]
+    fn only_an_otlp_endpoint_means_that_the_client_exports_metrics() {
+        let env = |name: &str, value: &str| BTreeMap::from([(name.to_owned(), value.to_owned())]);
+        assert!(exports_metrics(&env("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318")));
+        assert!(exports_metrics(&env("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://c:4318/v1/metrics")));
+        assert!(!exports_metrics(&env("OTEL_EXPORTER_OTLP_ENDPOINT", " ")));
+        assert!(!exports_metrics(&env("RUST_BACKTRACE", "1")));
+    }
+
+    #[test]
+    fn only_a_pod_that_exports_metrics_is_labelled_to_reach_the_collector() {
+        let labels = BTreeMap::from([("app.kubernetes.io/instance".to_owned(), "client-1".to_owned())]);
+        assert!(!vm_pod_labels(labels.clone(), false).contains_key(constants::LABEL_OPENTELEMETRY_ACCESS));
+        let exporting = vm_pod_labels(labels, true);
+        assert_eq!(exporting.get(constants::LABEL_OPENTELEMETRY_ACCESS).map(String::as_str), Some("enabled"));
+        assert_eq!(exporting.get("app.kubernetes.io/instance").map(String::as_str), Some("client-1"));
     }
 
     #[test]

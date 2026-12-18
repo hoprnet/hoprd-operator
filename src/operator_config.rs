@@ -23,9 +23,6 @@ pub struct OperatorConfig {
 /// Defaults of the `GnosisVPNClient` resources, used when the resource does not set the field itself
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Hash)]
 pub struct GnosisVpnClientConfig {
-    /// Blokli URL (`GNOSISVPN_HOPR_BLOKLI_URL`) of the clients that do not set `spec.blokliUrl`. When it is empty too, the package default is used
-    #[serde(default)]
-    pub blokli_url: Option<String>,
     /// containerDisk image of the guest. It must be an Ubuntu cloud image with cloud-init
     #[serde(default = "default_gnosis_vpn_client_image")]
     pub image: String,
@@ -38,7 +35,6 @@ fn default_gnosis_vpn_client_image() -> String {
 impl Default for GnosisVpnClientConfig {
     fn default() -> Self {
         Self {
-            blokli_url: None,
             image: default_gnosis_vpn_client_image(),
         }
     }
