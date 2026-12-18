@@ -74,3 +74,9 @@ pub const HOPRD_OTLP_ENDPOINT: &str = "HOPRD_OTLP_ENDPOINT";
 pub const HOPRD_OTEL_SIGNALS: &str = "HOPRD_OTEL_SIGNALS";
 pub const HOPRD_METRIC_EXPORT_INTERVAL: &str = "HOPRD_METRIC_EXPORT_INTERVAL";
 pub const HOPRD_OTEL_EXPORT_LABELS: &str = "HOPRD_OTEL_EXPORT_LABELS";
+
+/// The OTLP collector the clients send their metrics to: its namespace, the value of its label `app.kubernetes.io/instance` and its ports
+pub const OTLP_COLLECTOR_NAMESPACE: &str = "opentelemetry";
+pub const OTLP_COLLECTOR_INSTANCE: &str = "opentelemetry.opentelemetry-kube-stack-hoprnet";
+pub const OTLP_GRPC_PORT: i32 = 4317;
+pub const OTLP_HTTP_PORT: i32 = 4318;

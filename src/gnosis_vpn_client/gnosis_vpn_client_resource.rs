@@ -319,6 +319,8 @@ impl GnosisVPNClient {
                 ("node_address", identity.spec.node_address.clone()),
                 ("safe_address", identity.spec.safe_address.clone()),
                 ("gnosisvpn_client", self.name_any()),
+                // the exporter turns it into the label `instance`, so the series of two clients never collide
+                ("service.instance.id", self.name_any()),
             ];
             for (attribute, label) in [
                 ("app_kubernetes_io_name", constants::LABEL_KUBERNETES_NAME),
@@ -402,13 +404,14 @@ impl GnosisVPNClient {
         let secret_api: Api<Secret> = Api::namespaced(client.clone(), &namespace);
         utils::apply(&secret_api, &secret_name, &secret).await?;
 
+        let exports_metrics = self.spec.env_vars.as_ref().is_some_and(exports_metrics);
         let ingress_ports = self.spec.ingress_ports.clone().unwrap_or_default();
-        let policy = gnosis_vpn_client_network_policy::build_network_policy(&name, &namespace, labels.clone(), &ingress_ports, Some(owner_references.clone()));
+        let policy = gnosis_vpn_client_network_policy::build_network_policy(&name, &namespace, labels.clone(), &ingress_ports, exports_metrics, Some(owner_references.clone()));
         gnosis_vpn_client_network_policy::create_network_policy(&client, &policy).await?;
 
         let image = vm_spec.image.unwrap_or_else(|| defaults.image.clone());
         let memory = vm_spec.memory.unwrap_or_else(|| DEFAULT_MEMORY.to_owned());
-        let vm_labels = vm_pod_labels(labels, self.spec.env_vars.as_ref().is_some_and(exports_metrics));
+        let vm_labels = vm_pod_labels(labels, exports_metrics);
         let vm = gnosis_vpn_client_vm::build_virtual_machine(&VmParams {
             name: &name,
             namespace: &namespace,
@@ -772,6 +775,7 @@ mod tests {
             "network=piz-palu-prod",
             "node_address=0xnode",
             "gnosisvpn_client=client-1",
+            "service.instance.id=client-1",
             "gnosisvpn_test_scenario=basic-quick",
             "gnosisvpn_test_run=basic-quick-x1",
         ] {

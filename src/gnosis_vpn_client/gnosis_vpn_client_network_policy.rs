@@ -1,20 +1,33 @@
 use crate::model::Error;
 use k8s_openapi::{
-    api::networking::v1::{NetworkPolicy, NetworkPolicyIngressRule, NetworkPolicySpec},
-    apimachinery::pkg::apis::meta::v1::{LabelSelector, OwnerReference},
+    api::networking::v1::{NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicyPort, NetworkPolicySpec},
+    apimachinery::pkg::{
+        apis::meta::v1::{LabelSelector, OwnerReference},
+        util::intstr::IntOrString,
+    },
 };
 use kube::{core::ObjectMeta, Api, Client};
 use std::collections::BTreeMap;
 use tracing::info;
 
 use crate::gnosis_vpn_client::gnosis_vpn_client_resource::IngressPort;
-use crate::utils;
+use crate::{constants, utils};
 
 /// Builds the NetworkPolicy of the pod of a client. Only the ingress is restricted, the egress is open as the client needs the Internet.
 ///
+/// The namespaces get a policy that opens the egress to the Internet but not to the addresses of the cluster, so a client that exports its
+/// metrics (`exports_metrics`) is also allowed to send them to the OTLP collector (the other side admits it by the label of the pod).
+///
 /// The only traffic allowed in is the one the VPN needs, on the ports of `spec.ingressPorts` and from any source. The answers to the
 /// connections that the client opens are not affected by the policy. With no ports, nothing can connect to the pod.
-pub fn build_network_policy(name: &str, namespace: &str, labels: BTreeMap<String, String>, ingress_ports: &[IngressPort], owner_references: Option<Vec<OwnerReference>>) -> NetworkPolicy {
+pub fn build_network_policy(
+    name: &str,
+    namespace: &str,
+    labels: BTreeMap<String, String>,
+    ingress_ports: &[IngressPort],
+    exports_metrics: bool,
+    owner_references: Option<Vec<OwnerReference>>,
+) -> NetworkPolicy {
     let ingress = if ingress_ports.is_empty() {
         vec![]
     } else {
@@ -23,6 +36,12 @@ pub fn build_network_policy(name: &str, namespace: &str, labels: BTreeMap<String
             ports: Some(ingress_ports.iter().map(IngressPort::to_network_policy_port).collect()),
         }]
     };
+    let mut policy_types = vec!["Ingress".to_owned()];
+    let mut egress = None;
+    if exports_metrics {
+        policy_types.push("Egress".to_owned());
+        egress = Some(vec![collector_egress_rule()]);
+    }
     NetworkPolicy {
         metadata: ObjectMeta {
             name: Some(name.to_owned()),
@@ -36,10 +55,36 @@ pub fn build_network_policy(name: &str, namespace: &str, labels: BTreeMap<String
                 match_labels: Some(labels),
                 ..LabelSelector::default()
             }),
-            policy_types: Some(vec!["Ingress".to_owned()]),
+            policy_types: Some(policy_types),
             ingress: Some(ingress),
-            ..NetworkPolicySpec::default()
+            egress,
         }),
+    }
+}
+
+/// The egress to the pods of the OTLP collector, on its gRPC and HTTP ports
+fn collector_egress_rule() -> NetworkPolicyEgressRule {
+    let port = |port: i32| NetworkPolicyPort {
+        protocol: Some("TCP".to_owned()),
+        port: Some(IntOrString::Int(port)),
+        end_port: None,
+    };
+    NetworkPolicyEgressRule {
+        ports: Some(vec![port(constants::OTLP_GRPC_PORT), port(constants::OTLP_HTTP_PORT)]),
+        to: Some(vec![NetworkPolicyPeer {
+            namespace_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([("kubernetes.io/metadata.name".to_owned(), constants::OTLP_COLLECTOR_NAMESPACE.to_owned())])),
+                ..LabelSelector::default()
+            }),
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    ("app.kubernetes.io/component".to_owned(), "opentelemetry-collector".to_owned()),
+                    ("app.kubernetes.io/instance".to_owned(), constants::OTLP_COLLECTOR_INSTANCE.to_owned()),
+                ])),
+                ..LabelSelector::default()
+            }),
+            ip_block: None,
+        }]),
     }
 }
 
@@ -79,7 +124,7 @@ mod tests {
                 port: 9091,
             },
         ];
-        let policy = build_network_policy("client-1", "ns", labels(), &ports, None);
+        let policy = build_network_policy("client-1", "ns", labels(), &ports, false, None);
         let spec = policy.spec.expect("spec");
         assert_eq!(spec.policy_types, Some(vec!["Ingress".to_owned()]));
         let rule = &spec.ingress.expect("ingress")[0];
@@ -92,8 +137,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_client_that_exports_metrics_may_reach_the_collector() {
+        let quiet = build_network_policy("client-1", "ns", labels(), &[], false, None).spec.unwrap();
+        assert_eq!(quiet.policy_types, Some(vec!["Ingress".to_owned()]));
+        assert!(quiet.egress.is_none());
+
+        let spec = build_network_policy("client-1", "ns", labels(), &[], true, None).spec.unwrap();
+        assert_eq!(spec.policy_types, Some(vec!["Ingress".to_owned(), "Egress".to_owned()]));
+        let rule = &spec.egress.unwrap()[0];
+        let ports: Vec<_> = rule.ports.as_ref().unwrap().iter().map(|p| p.port.clone()).collect();
+        assert_eq!(ports, vec![Some(IntOrString::Int(4317)), Some(IntOrString::Int(4318))]);
+        let peer = &rule.to.as_ref().unwrap()[0];
+        assert_eq!(peer.namespace_selector.as_ref().unwrap().match_labels.as_ref().unwrap()["kubernetes.io/metadata.name"], "opentelemetry");
+        assert_eq!(
+            peer.pod_selector.as_ref().unwrap().match_labels.as_ref().unwrap()["app.kubernetes.io/component"],
+            "opentelemetry-collector"
+        );
+    }
+
+    #[test]
     fn with_no_ports_nothing_is_allowed_in() {
-        let policy = build_network_policy("client-1", "ns", labels(), &[], None);
+        let policy = build_network_policy("client-1", "ns", labels(), &[], false, None);
         assert_eq!(policy.spec.expect("spec").ingress, Some(vec![]));
     }
 
@@ -103,7 +167,7 @@ mod tests {
             name: "client-1".to_owned(),
             ..OwnerReference::default()
         };
-        let policy = build_network_policy("client-1", "ns", labels(), &[], Some(vec![owner]));
+        let policy = build_network_policy("client-1", "ns", labels(), &[], false, Some(vec![owner]));
         assert_eq!(policy.spec.expect("spec").pod_selector.expect("selector").match_labels, Some(labels()));
         assert_eq!(policy.metadata.owner_references.expect("owner").len(), 1);
     }
