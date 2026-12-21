@@ -84,8 +84,12 @@ fn load_rustls_config(cert_path: &str, key_path: &str) -> Result<ServerConfig, E
     }
     let key = PrivateKeyDer::Pkcs8(keys_raw.remove(0));
 
-    // Build server config (no client auth)
-    let mut cfg = ServerConfig::builder().with_no_client_auth().with_single_cert(cert_chain, key)?;
+    // Build server config (no client auth). Pass the provider explicitly, because `ServerConfig::builder()` is deprecated since
+    // rustls 0.23.49 and the provider above is the one that must be used.
+    let mut cfg = ServerConfig::builder_with_provider(default_provider().into())
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(cert_chain, key)?;
 
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
 
