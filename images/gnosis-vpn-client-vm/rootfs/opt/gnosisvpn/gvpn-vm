@@ -6,7 +6,7 @@
 #   gvpn-vm status  prints the state as JSON: {"phase":"testing","exitCode":null,"failedPhase":null}
 #
 # Phases (the test ones only when the operator gave a test):
-#   download -> dependencies -> install -> warmup -> checkout -> test -> succeeded | failed
+#   download -> dependencies -> install -> checkout -> test -> succeeded | failed
 # The VPN is not connected before the test, so the guest still reaches the git host when the repository is cloned.
 #
 # The inputs are read from /etc/gnosisvpn/vm.env, written by the operator with validated values:
@@ -14,7 +14,8 @@
 #   GNOSISVPN_VERSION         `snapshot`, `experimental`, a release (e.g. 1.3.0) or a pre-release build (e.g. 1.4.2+commit.1234f3e)
 #   GNOSISVPN_NETWORK         network of the identity, also the name of the folders of the client state
 #   GNOSISVPN_CLIENT_MEMORY_MAX optional, memory limit of the client service
-#   TEST_REPOSITORY, TEST_REF, TEST_COMMAND and TEST_ARGS (bash arrays: the command and its first arguments, then the arguments), TEST_TIMEOUT_SECONDS, TEST_WARMUP_SECONDS: the test, optional as a whole
+#   GNOSISVPN_TELEMETRY_ENDPOINT, _SERVICE_NAME, _INTERVAL and _LABELS (name=value,...) optional, forward the metrics of the client to an OTLP collector
+#   TEST_REPOSITORY, TEST_REF, TEST_COMMAND and TEST_ARGS (bash arrays: the command and its first arguments, then the arguments), TEST_TIMEOUT_SECONDS: the test, optional as a whole
 #   any exported variable of the test (GVPN_TEST_RUN, GVPN_CLIENT_INDEX, GVPN_NUM_CLIENTS...)
 #
 # The output reaches the serial console (StandardOutput=journal+console), which KubeVirt exposes as the logs of the virt-launcher pod.
@@ -25,6 +26,8 @@ STATE_DIR="${STATE_DIR:-/var/lib/gnosisvpn}"
 LOG_DIR="${LOG_DIR:-/var/log/gnosisvpn}"
 TEST_SRC_DIR="${TEST_SRC_DIR:-/opt/gnosisvpn/test-repo}"
 DEB_PATH="${DEB_PATH:-/tmp/gnosisvpn.deb}"
+TELEMETRY_BIN="${TELEMETRY_BIN:-/usr/bin/gnosis_vpn-telemetry}"
+TELEMETRY_UNIT_DIR="${TELEMETRY_UNIT_DIR:-/etc/systemd/system}"
 
 log() {
     echo "[gvpn-vm] $*"
@@ -223,6 +226,46 @@ start_client() {
     timeout 300 bash -c "until runuser -u '${GNOSISVPN_USER}' -- /usr/bin/gnosis_vpn-ctl start-client 1h; do sleep 5; done"
 }
 
+# Forwards the metrics of the client to an OTLP collector, when the operator gave an endpoint (spec.telemetry).
+# gnosis_vpn-telemetry is a binary of the gnosisvpn package (a separate one from the client): every interval it runs `gnosis_vpn-ctl telemetry` and pushes
+# the result over OTLP/HTTP. It runs as a service of the user of the client, which `gnosis_vpn-ctl` needs. The unit is enabled, so it also starts after a
+# reboot of the guest (this phase does not run again), and systemd starts it again, without a limit, if it dies. Its log is in the journal.
+# The values come from the operator, validated: plain characters, so they are written to the unit as they are.
+# Fails when the service does not stay up, and the installation only warns about it: the client works without the metrics.
+start_telemetry() {
+    [ -n "${GNOSISVPN_TELEMETRY_ENDPOINT:-}" ] || return 0
+    if [ ! -x "$TELEMETRY_BIN" ]; then
+        log "WARNING: the metrics are not forwarded: $TELEMETRY_BIN does not exist"
+        return 0
+    fi
+    local pair pairs=() labels=""
+    IFS=, read -r -a pairs <<< "${GNOSISVPN_TELEMETRY_LABELS:-}"
+    for pair in ${pairs[@]+"${pairs[@]}"}; do
+        labels+=" --label $pair"
+    done
+    mkdir -p "$TELEMETRY_UNIT_DIR"
+    cat > "$TELEMETRY_UNIT_DIR/gnosis_vpn-telemetry.service" <<UNIT
+[Unit]
+Description=Forwards the metrics of the Gnosis VPN client to an OTLP collector
+After=gnosisvpn.service
+StartLimitIntervalSec=0
+
+[Service]
+User=${GNOSISVPN_USER}
+ExecStart=${TELEMETRY_BIN} --endpoint ${GNOSISVPN_TELEMETRY_ENDPOINT} --service-name ${GNOSISVPN_TELEMETRY_SERVICE_NAME:-gnosis_vpn} --interval ${GNOSISVPN_TELEMETRY_INTERVAL:-15s}${labels}
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    log "Forwarding the metrics of the client to $GNOSISVPN_TELEMETRY_ENDPOINT"
+    systemctl daemon-reload
+    systemctl enable --now gnosis_vpn-telemetry.service
+    sleep 2
+    systemctl is-active --quiet gnosis_vpn-telemetry.service || { log "WARNING: gnosis_vpn-telemetry is not running"; return 1; }
+}
+
 phase_install() {
     check_architecture
     set_permissions
@@ -238,18 +281,9 @@ phase_install() {
     systemctl daemon-reload
     systemctl restart gnosisvpn.service
     start_client
+    start_telemetry || log "WARNING: the metrics of the client are not forwarded (see journalctl -u gnosis_vpn-telemetry)"
     touch "$STATE_DIR/install.done"
     log "gnosisvpn client installed and started"
-}
-
-# ---------------------------------------------------------------------------------------------------------------------------------
-# Phase: warmup. Gives the client time to find its exit nodes before the test. A quick probe of the client will replace the wait.
-# ---------------------------------------------------------------------------------------------------------------------------------
-
-phase_warmup() {
-    local seconds="${TEST_WARMUP_SECONDS:-0}"
-    log "Warming up for ${seconds}s"
-    sleep "$seconds"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -358,7 +392,6 @@ run_all() {
     fi
     run_phase installing phase_install || return $?
     if has_test; then
-        run_phase warming-up phase_warmup || return $?
         run_phase checking-out phase_checkout || return $?
         run_phase testing phase_test || return $?
         set_state succeeded 0

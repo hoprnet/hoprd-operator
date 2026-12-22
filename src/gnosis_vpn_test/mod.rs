@@ -1,3 +1,6 @@
+pub mod gnosis_vpn_sut_resource;
+pub mod gnosis_vpn_test_case_resource;
+pub mod gnosis_vpn_test_environment_resource;
 pub mod gnosis_vpn_test_run_controller;
 pub mod gnosis_vpn_test_run_resource;
 pub mod gnosis_vpn_test_scenario_resource;
@@ -5,6 +8,9 @@ pub mod gnosis_vpn_test_scenario_resource;
 /// The CRDs of the chart are written by hand: these tests fail when a field of the Rust types and the schema of the chart do not match
 #[cfg(test)]
 mod crd_in_chart {
+    use super::gnosis_vpn_sut_resource::GnosisVPNSUT;
+    use super::gnosis_vpn_test_case_resource::GnosisVPNTestCase;
+    use super::gnosis_vpn_test_environment_resource::GnosisVPNTestEnvironment;
     use super::gnosis_vpn_test_run_resource::GnosisVPNTestRun;
     use super::gnosis_vpn_test_scenario_resource::GnosisVPNTestScenario;
     use kube::CustomResourceExt;
@@ -51,6 +57,21 @@ mod crd_in_chart {
     }
 
     #[test]
+    fn the_chart_describes_the_fields_of_gnosisvpntestcase() {
+        assert_eq!(paths_of(&chart_crd("gnosis-vpn-test-case.yaml")), paths_of(&derived_crd::<GnosisVPNTestCase>()));
+    }
+
+    #[test]
+    fn the_chart_describes_the_fields_of_gnosisvpntestenvironment() {
+        assert_eq!(paths_of(&chart_crd("gnosis-vpn-test-environment.yaml")), paths_of(&derived_crd::<GnosisVPNTestEnvironment>()));
+    }
+
+    #[test]
+    fn the_chart_describes_the_fields_of_gnosisvpnsut() {
+        assert_eq!(paths_of(&chart_crd("gnosis-vpn-sut.yaml")), paths_of(&derived_crd::<GnosisVPNSUT>()));
+    }
+
+    #[test]
     fn the_chart_describes_the_fields_of_gnosisvpntestrun() {
         assert_eq!(paths_of(&chart_crd("gnosis-vpn-test-run.yaml")), paths_of(&derived_crd::<GnosisVPNTestRun>()));
     }
@@ -65,10 +86,18 @@ mod crd_in_chart {
 
     #[test]
     fn the_chart_names_the_crds_after_the_kinds() {
-        let chart = chart_crd("gnosis-vpn-test-run.yaml");
-        let derived = derived_crd::<GnosisVPNTestRun>();
-        assert_eq!(chart.pointer("/metadata/name"), derived.pointer("/metadata/name"));
-        assert_eq!(chart.pointer("/spec/names/kind"), derived.pointer("/spec/names/kind"));
-        assert_eq!(chart.pointer("/spec/versions/0/name"), derived.pointer("/spec/versions/0/name"));
+        let pairs = [
+            ("gnosis-vpn-test-run.yaml", derived_crd::<GnosisVPNTestRun>()),
+            ("gnosis-vpn-test-scenario.yaml", derived_crd::<GnosisVPNTestScenario>()),
+            ("gnosis-vpn-test-case.yaml", derived_crd::<GnosisVPNTestCase>()),
+            ("gnosis-vpn-test-environment.yaml", derived_crd::<GnosisVPNTestEnvironment>()),
+            ("gnosis-vpn-sut.yaml", derived_crd::<GnosisVPNSUT>()),
+        ];
+        for (file, derived) in pairs {
+            let chart = chart_crd(file);
+            for pointer in ["/metadata/name", "/spec/names/kind", "/spec/names/plural", "/spec/names/shortNames", "/spec/versions/0/name"] {
+                assert_eq!(chart.pointer(pointer), derived.pointer(pointer), "{file}: {pointer}");
+            }
+        }
     }
 }

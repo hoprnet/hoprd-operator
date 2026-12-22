@@ -4,7 +4,7 @@
 # The disk is the stock Ubuntu cloud image with:
 #   - a 20G virtual size, with the root partition and filesystem already grown at build time (the stock image is ~3.5 GB, too small for
 #     the gnosisvpn package and its dependencies, which are baked in); the file is sparse, so the image stays small
-#   - the contents of rootfs/ copied in: /opt/gnosisvpn/gvpn-vm, the single entrypoint of the guest (download, install, warmup, checkout, test)
+#   - the contents of rootfs/ copied in: /opt/gnosisvpn/gvpn-vm, the single entrypoint of the guest (download, install, checkout, test)
 #   - qemu-guest-agent (the operator talks to the guest through it), git, jq, curl, nftables and iproute2 installed
 # The operator only provides the data of each client at boot (cloud-init): the installation inputs and the identity.
 #

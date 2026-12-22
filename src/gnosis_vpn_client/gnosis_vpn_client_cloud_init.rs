@@ -1,5 +1,5 @@
 use crate::constants;
-use crate::gnosis_vpn_test::gnosis_vpn_test_scenario_resource::{validate_args, validate_command, validate_git_ref, validate_repository};
+use crate::gnosis_vpn_test::gnosis_vpn_test_case_resource::{validate_args, validate_command, validate_git_ref, validate_repository};
 use crate::model::Error;
 use serde_json::{json, Value};
 
@@ -37,8 +37,67 @@ pub struct CloudInitParams<'a> {
     /// Password of the guest user, to log in on the serial console (`virtctl console`). The guest has no password, and no way in other than
     /// the guest agent, when it is not set
     pub console_password: Option<&'a str>,
-    /// Environment variables of the Gnosis VPN client service (name and value), such as the `OTEL_*` ones that make it export its metrics
+    /// Environment variables of the Gnosis VPN client service (name and value), such as `RUST_LOG`
     pub client_env: &'a [(String, String)],
+    /// The metrics of the client that the guest forwards to an OTLP collector
+    pub telemetry: Option<&'a TelemetryParams>,
+}
+
+/// The arguments of `gnosis_vpn-telemetry`, the process of the guest that forwards the metrics of the client
+pub struct TelemetryParams {
+    /// Base URL of the OTLP/HTTP collector
+    pub endpoint: String,
+    /// `service.name` of the metrics
+    pub service_name: String,
+    /// Time between two pushes, such as `15s`
+    pub interval: String,
+    /// Labels of the metrics (name and value)
+    pub labels: Vec<(String, String)>,
+}
+
+pub const MAX_TELEMETRY_LABELS: usize = 32;
+
+/// The endpoint is `http(s)://` and plain characters, the interval a number with `ms`, `s`, `m` or `h`, and the names and values of the labels plain
+/// characters too: they end up in the env file of the guest, which bash sources, and in the arguments of a command
+pub fn validate_telemetry_spec<'a>(endpoint: Option<&str>, service_name: Option<&str>, interval: Option<&str>, labels: impl Iterator<Item = (&'a String, &'a String)>) -> Result<(), Error> {
+    if let Some(endpoint) = endpoint {
+        let rest = endpoint.strip_prefix("http://").or_else(|| endpoint.strip_prefix("https://"));
+        match rest {
+            Some(rest) => validate_param("spec.telemetry.endpoint", rest, "._~:/-")?,
+            None => return Err(Error::UserInputError(format!("Invalid spec.telemetry.endpoint '{endpoint}': it is an http:// or https:// URL"))),
+        }
+    }
+    if let Some(service_name) = service_name {
+        validate_param("spec.telemetry.serviceName", service_name, "._-")?;
+    }
+    if let Some(interval) = interval {
+        let digits = interval.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let unit = &interval[digits.len()..];
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) || !["ms", "s", "m", "h"].contains(&unit) {
+            return Err(Error::UserInputError(format!("Invalid spec.telemetry.interval '{interval}': use <number>s, m, h or ms, such as 15s")));
+        }
+    }
+    let labels: Vec<_> = labels.collect();
+    if labels.len() > MAX_TELEMETRY_LABELS {
+        return Err(Error::UserInputError(format!(
+            "spec.telemetry.labels has {} labels, at most {MAX_TELEMETRY_LABELS} are accepted",
+            labels.len()
+        )));
+    }
+    for (name, value) in labels {
+        validate_param("spec.telemetry.labels name", name, "._-")?;
+        validate_param(&format!("spec.telemetry.labels value of {name}"), value, "._:/-")?;
+    }
+    Ok(())
+}
+
+pub fn validate_telemetry(telemetry: &TelemetryParams) -> Result<(), Error> {
+    validate_telemetry_spec(
+        Some(&telemetry.endpoint),
+        Some(&telemetry.service_name),
+        Some(&telemetry.interval),
+        telemetry.labels.iter().map(|(name, value)| (name, value)),
+    )
 }
 
 /// The test that a client carries: a command of a git repository, cloned and run by the entrypoint
@@ -50,8 +109,6 @@ pub struct TestParams<'a> {
     pub command: &'a [String],
     pub args: &'a [String],
     pub timeout_seconds: u64,
-    /// Seconds to wait after the installation, before the test starts
-    pub warmup_seconds: u32,
     /// Extra variables of the command, such as `GVPN_CLIENT_INDEX`: name and value
     pub env: &'a [(String, String)],
 }
@@ -100,6 +157,9 @@ pub fn validate_params(params: &CloudInitParams) -> Result<(), Error> {
     validate_param("network", params.network, "-")?;
     validate_param("version", params.version, ".-_+")?;
     validate_client_env(params.client_env)?;
+    if let Some(telemetry) = params.telemetry {
+        validate_telemetry(telemetry)?;
+    }
     if let Some(client_memory_max) = params.client_memory_max {
         validate_param("clientMemoryMax", client_memory_max, "")?;
     }
@@ -135,12 +195,11 @@ fn test_env(test: &TestParams) -> String {
     let command: Vec<String> = test.command.iter().map(|word| shell_quote(word)).collect();
     let args: Vec<String> = test.args.iter().map(|arg| shell_quote(arg)).collect();
     let mut env = format!(
-        "TEST_REPOSITORY={}\nTEST_REF={}\nTEST_COMMAND=({})\nTEST_TIMEOUT_SECONDS={}\nTEST_WARMUP_SECONDS={}\nTEST_ARGS=({})\n",
+        "TEST_REPOSITORY={}\nTEST_REF={}\nTEST_COMMAND=({})\nTEST_TIMEOUT_SECONDS={}\nTEST_ARGS=({})\n",
         shell_quote(test.repository),
         shell_quote(test.git_ref),
         command.join(" "),
         shell_quote(&test.timeout_seconds.to_string()),
-        shell_quote(&test.warmup_seconds.to_string()),
         args.join(" ")
     );
     for (name, value) in test.env {
@@ -151,11 +210,18 @@ fn test_env(test: &TestParams) -> String {
 
 /// Inputs of the installation, as `KEY='value'` lines. The values are validated, so the quotes cannot be broken
 fn install_env(params: &CloudInitParams) -> String {
+    let labels = params
+        .telemetry
+        .map(|telemetry| telemetry.labels.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(","));
     [
         Some(("GNOSISVPN_USER", constants::GNOSIS_VPN_GUEST_USER)),
         Some(("GNOSISVPN_VERSION", params.version)),
         Some(("GNOSISVPN_NETWORK", params.network)),
         params.client_memory_max.map(|max| ("GNOSISVPN_CLIENT_MEMORY_MAX", max)),
+        params.telemetry.map(|telemetry| ("GNOSISVPN_TELEMETRY_ENDPOINT", telemetry.endpoint.as_str())),
+        params.telemetry.map(|telemetry| ("GNOSISVPN_TELEMETRY_SERVICE_NAME", telemetry.service_name.as_str())),
+        params.telemetry.map(|telemetry| ("GNOSISVPN_TELEMETRY_INTERVAL", telemetry.interval.as_str())),
+        labels.as_deref().map(|labels| ("GNOSISVPN_TELEMETRY_LABELS", labels)),
     ]
     .into_iter()
     .flatten()
@@ -231,6 +297,7 @@ mod tests {
             identity_password: "s3cret pass: with 'quotes' and #hash",
             test: None,
             client_env: &[],
+            telemetry: None,
             console_password: None,
         }
     }
@@ -244,7 +311,6 @@ mod tests {
             command: &*COMMAND,
             args: &[],
             timeout_seconds: 3600,
-            warmup_seconds: 15,
             env: &[],
         }
     }
@@ -325,6 +391,29 @@ mod tests {
         );
         assert_eq!(content_of(&config, CLIENT_ENV_DROP_IN_PATH), "[Service]\nEnvironmentFile=/etc/gnosisvpn/client.env\n");
         assert!(!content_of(&config, VM_ENV_PATH).contains("OTEL"), "the install env stays free of it");
+    }
+
+    #[test]
+    fn the_telemetry_is_given_to_the_guest_only_when_there_is_one() {
+        assert!(!install_env(&params()).contains("TELEMETRY"));
+        let telemetry = TelemetryParams {
+            endpoint: "http://collector:4318".to_owned(),
+            service_name: "gnosis_vpn".to_owned(),
+            interval: "15s".to_owned(),
+            labels: vec![("network".to_owned(), "n".to_owned()), ("service.instance.id".to_owned(), "c-0".to_owned())],
+        };
+        let mut with = params();
+        with.telemetry = Some(&telemetry);
+        let env = install_env(&with);
+        for line in [
+            "GNOSISVPN_TELEMETRY_ENDPOINT='http://collector:4318'",
+            "GNOSISVPN_TELEMETRY_SERVICE_NAME='gnosis_vpn'",
+            "GNOSISVPN_TELEMETRY_INTERVAL='15s'",
+            "GNOSISVPN_TELEMETRY_LABELS='network=n,service.instance.id=c-0'",
+        ] {
+            assert!(env.lines().any(|l| l == line), "{line} in {env}");
+        }
+        assert!(build_user_data(&with).is_ok());
     }
 
     #[test]
@@ -412,7 +501,6 @@ mod tests {
         assert!(env.contains("TEST_REF='main'"));
         assert!(env.contains("TEST_COMMAND=('scripts/gvpn-e2e/scenario-run.sh')"));
         assert!(env.contains("TEST_TIMEOUT_SECONDS='3600'"));
-        assert!(env.contains("TEST_WARMUP_SECONDS='15'"));
         assert!(env.contains("TEST_ARGS=()"));
     }
 

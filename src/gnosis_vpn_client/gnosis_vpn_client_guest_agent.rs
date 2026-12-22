@@ -42,7 +42,7 @@ pub enum GuestReadiness {
 #[derive(Debug, PartialEq, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuestRunState {
-    /// downloading, installing, ready, warming-up, checking-out, testing, succeeded or failed
+    /// downloading, installing, ready, checking-out, testing, succeeded or failed
     pub phase: String,
     pub exit_code: Option<i64>,
     /// Phase in which the run failed

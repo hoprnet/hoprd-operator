@@ -22,17 +22,21 @@ spec:
         jsonPath: .status.phase
         name: Phase
         type: string
-      - description: Scenario that the run executes
+      - description: Scenario that the run launches
         jsonPath: .spec.scenarioName
         name: Scenario
         type: string
-      - description: Branch, tag or commit that the run executes
-        jsonPath: .spec.testSpec.ref
-        name: Ref
+      - description: Result of the executions together
+        jsonPath: .status.summary.verdict
+        name: Verdict
         type: string
-      - description: Clients (virtual machines) of the run
-        jsonPath: .spec.client.replicas
-        name: Replicas
+      - description: Executions that passed
+        jsonPath: .status.summary.pass
+        name: Pass
+        type: integer
+      - description: Executions of the run
+        jsonPath: .status.summary.total
+        name: Executions
         type: integer
       - description: Why the run waits or failed
         jsonPath: .status.message
@@ -54,7 +58,7 @@ spec:
         type: date
       schema:
         openAPIV3Schema:
-          description: One execution of a GnosisVPNTestScenario. Whoever may create it may run that scenario, and nothing else
+          description: One launch of a GnosisVPNTestScenario, with one test execution per count of each of its test cases, all of them against the same software under test. Whoever may create it may run that scenario, and nothing else
           properties:
             spec:
               x-kubernetes-validations:
@@ -62,58 +66,52 @@ spec:
                 message: The spec of a GnosisVPNTestRun is immutable
               properties:
                 scenarioName:
-                  description: Name of the GnosisVPNTestScenario, in the same namespace, that this run executes
+                  description: Name of the GnosisVPNTestScenario, in the same namespace, that this run launches
                   type: string
-                testSpec:
-                  description: 'What this run sets of the test: the revision of the repository, and optionally its arguments and time limit'
+                sut:
+                  description: The software under test of this run, instead of the default of the scenario
                   properties:
-                    ref:
-                      description: Branch, tag or commit of the repository of the scenario that this run executes
-                      maxLength: 200
-                      pattern: '^[A-Za-z0-9._+/][A-Za-z0-9._+/-]*$'
+                    name:
+                      description: Name of another GnosisVPNSUT, in the same namespace, instead of the default of the scenario
                       type: string
-                    args:
-                      description: Arguments added after those of the scenario
-                      items:
-                        maxLength: 1024
-                        type: string
-                      maxItems: 64
-                      type: array
-                    timeoutSeconds:
-                      description: Time limit of the command, in seconds, instead of the one of the scenario
-                      maximum: 86400
-                      minimum: 1
-                      type: integer
-                  required:
-                  - ref
-                  type: object
-                client:
-                  description: 'What this run sets of the clients: the version of the Gnosis VPN client, and how many there are'
-                  properties:
                     version:
-                      description: Version of the Gnosis VPN client package. `snapshot`, `experimental`, a release such as 1.3.0 or a published pre-release build such as 1.4.2+commit.1234f3e
+                      description: Version of the Gnosis VPN client package, instead of the one of the SUT. `snapshot`, `experimental`, a release such as 1.3.0 or a published pre-release build such as 1.4.2+commit.1234f3e
                       maxLength: 100
                       pattern: '^[A-Za-z0-9._+-]+$'
                       type: string
-                    replicas:
-                      description: How many clients (virtual machines) the run uses, each with its own identity picked by the operator. Defaults to 1
-                      maximum: 50
-                      minimum: 1
-                      type: integer
-                    keepRunning:
-                      description: 'Whether the virtual machines keep running after the test has ended, instead of what the scenario says: `Never`, `OnFailure` or `Always`. A developer who debugs a failure sets `OnFailure` to still send commands to the guest. The run is deleted after the TTL of the scenario, and its machines with it'
-                      enum:
-                      - Never
-                      - OnFailure
-                      - Always
-                      type: string
-                  required:
-                  - version
+                    envVars:
+                      additionalProperties:
+                        type: string
+                      description: Environment variables of the client service added to those of the SUT. A variable of the SUT that is set here takes this value
+                      maxProperties: 64
+                      type: object
                   type: object
+                testCases:
+                  description: Changes to test cases of the scenario for this run, so that a test under development needs no copy of its test case
+                  items:
+                    properties:
+                      name:
+                        description: Name of a GnosisVPNTestCase that the scenario lists
+                        type: string
+                      ref:
+                        description: Branch, tag or commit of the repository of the test case, instead of its own
+                        maxLength: 200
+                        pattern: '^[A-Za-z0-9._+/][A-Za-z0-9._+/-]*$'
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  maxItems: 20
+                  type: array
+                keepRunning:
+                  description: 'Whether the virtual machines keep running after the test has ended: `Never` (the default), `OnFailure` or `Always`. A developer who debugs a failure sets `OnFailure` to still send commands to the guest. The run is deleted after the TTL of the scenario, and its machines with it'
+                  enum:
+                  - Never
+                  - OnFailure
+                  - Always
+                  type: string
               required:
               - scenarioName
-              - testSpec
-              - client
               type: object
             status:
               properties:
@@ -134,22 +132,28 @@ spec:
                   nullable: true
                   type: string
                 identityPoolName:
-                  description: Name of the IdentityPool of the scenario, set when the run starts provisioning
+                  description: Name of the IdentityPool of the SUT, set when the run starts provisioning
                   nullable: true
                   type: string
-                clients:
-                  description: One entry per replica
+                executions:
+                  description: One entry per test execution, set when the run starts provisioning
                   items:
                     properties:
                       name:
-                        description: Name of the GnosisVPNClient
+                        description: Name of the GnosisVPNClient that runs it
+                        type: string
+                      testCase:
+                        description: Name of the GnosisVPNTestCase it runs
+                        type: string
+                      environment:
+                        description: Name of the GnosisVPNTestEnvironment it runs in
                         type: string
                       identityName:
                         description: Name of the IdentityHoprd it runs with, once the client has locked it
                         nullable: true
                         type: string
                       phase:
-                        description: 'Phase of the guest: downloading, installing-dependencies, installing, warming-up, checking-out, testing, succeeded or failed'
+                        description: 'Phase of the guest: downloading, installing-dependencies, installing, checking-out, testing, succeeded or failed'
                         nullable: true
                         type: string
                       exitCode:
@@ -157,10 +161,56 @@ spec:
                         nullable: true
                         type: integer
                         format: int64
+                      verdict:
+                        description: 'Result of the execution. PASS: the command ended with exit code 0. FAIL: it ended with a code other than 0 and 3. INCONCLUSIVE: it ended with 3 (the test could not run) or the client failed before the command ran. MISSING: the client gave no result before the run ended. Not set while it runs'
+                        enum:
+                        - PASS
+                        - FAIL
+                        - INCONCLUSIVE
+                        - MISSING
+                        nullable: true
+                        type: string
                     required:
                     - name
+                    - testCase
+                    - environment
                     type: object
                   type: array
+                summary:
+                  description: The result of the executions, together
+                  nullable: true
+                  properties:
+                    verdict:
+                      description: FAIL if any execution failed, PASS only if every execution passed, INCONCLUSIVE otherwise. Not set while the run goes on
+                      enum:
+                      - PASS
+                      - FAIL
+                      - INCONCLUSIVE
+                      - MISSING
+                      nullable: true
+                      type: string
+                    total:
+                      type: integer
+                      minimum: 0
+                    pass:
+                      type: integer
+                      minimum: 0
+                    fail:
+                      type: integer
+                      minimum: 0
+                    inconclusive:
+                      type: integer
+                      minimum: 0
+                    missing:
+                      type: integer
+                      minimum: 0
+                  required:
+                  - total
+                  - pass
+                  - fail
+                  - inconclusive
+                  - missing
+                  type: object
                 startTime:
                   description: Moment (RFC 3339) the run started
                   nullable: true

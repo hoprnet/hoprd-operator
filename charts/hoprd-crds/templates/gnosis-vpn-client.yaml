@@ -61,8 +61,30 @@ spec:
                 envVars:
                   additionalProperties:
                     type: string
-                  description: Environment variables of the Gnosis VPN client service, to configure it without a field of this resource for each setting. For example OTEL_EXPORTER_OTLP_ENDPOINT makes it export its metrics over OTLP/HTTP. When a variable names an OTLP endpoint the operator also labels the pod, so the collector accepts it, and adds to OTEL_RESOURCE_ATTRIBUTES the attributes that identify the client
+                  description: Environment variables of the Gnosis VPN client service, to configure it without a field of this resource for each setting, such as RUST_LOG
                   maxProperties: 64
+                  type: object
+                telemetry:
+                  description: Forwards the metrics of the client to an OTLP collector, with gnosis_vpn-telemetry (a process of the guest that reads them from the client and pushes them over OTLP/HTTP). Setting it turns the forwarding on. The operator also labels the pod, so the collector accepts it, and labels the metrics with what identifies the client
+                  properties:
+                    endpoint:
+                      description: Base URL of the OTLP/HTTP collector, such as http://collector:4318. The otlp.endpoint of the configuration of the operator when it is not set (it has to be an OTLP/HTTP URL then, not the gRPC port that hoprd may use)
+                      pattern: '^https?://[A-Za-z0-9._~:/-]+$'
+                      type: string
+                    serviceName:
+                      description: service.name of the metrics. Defaults to gnosis_vpn
+                      pattern: '^[A-Za-z0-9._-]+$'
+                      type: string
+                    interval:
+                      description: Time between two pushes, such as 15s or 1m. Defaults to 15s
+                      pattern: '^[0-9]+(ms|s|m|h)$'
+                      type: string
+                    labels:
+                      additionalProperties:
+                        type: string
+                      description: More labels of the metrics. The operator sets the network, the identity pool, the node and safe addresses, the client, its test scenario and its test run, and a label of yours with the same name replaces them
+                      maxProperties: 32
+                      type: object
                   type: object
                 vm:
                   description: Size and image of the virtual machine
@@ -125,11 +147,6 @@ spec:
                       type: array
                     timeoutSeconds:
                       minimum: 1
-                      type: integer
-                    warmupSeconds:
-                      description: Seconds to wait after the installation, before the test starts. Defaults to 0
-                      maximum: 3600
-                      minimum: 0
                       type: integer
                     env:
                       additionalProperties:
