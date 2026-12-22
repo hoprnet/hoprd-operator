@@ -1,7 +1,7 @@
 ---
 apiVersion: v2
 name: identity-pool
-version: 0.1.0
+version: 0.1.1
 description: A Helm chart to deploy an IdentityPool of the hoprd-operator with its IdentityHoprd resources
 type: application
 icon: "https://hoprnet.org/assets/icons/logo.svg"
