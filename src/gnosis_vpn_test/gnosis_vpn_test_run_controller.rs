@@ -42,8 +42,10 @@ pub struct ClientObservation {
     pub identity_name: Option<String>,
     /// Set when the `GnosisVPNClient` is in phase Failed
     pub client_failure: Option<String>,
-    /// `None` while the guest does not answer (no pod yet, booting)
+    /// `None` while the guest does not answer (no pod yet, booting, or already powered off)
     pub guest: Option<GuestRunState>,
+    /// The verdict that an earlier reconciliation recorded. The machine of an execution that has ended is powered off at once, so it cannot be asked again
+    pub recorded: Option<TestVerdict>,
 }
 
 /// Seconds a run may take
@@ -72,6 +74,9 @@ fn guest_phase_is_installed(phase: &str) -> bool {
 /// test could not run. Any other code fails. A client that fails before the command runs (it is not installed, or its identity cannot be locked)
 /// never tested anything, so it is inconclusive as well
 pub fn execution_verdict(observation: &ClientObservation) -> Option<TestVerdict> {
+    if observation.recorded.is_some() {
+        return observation.recorded;
+    }
     if observation.client_failure.is_some() {
         return Some(TestVerdict::Inconclusive);
     }
@@ -94,11 +99,10 @@ fn failure_description(observation: &ClientObservation) -> String {
     }
     let guest = observation.guest.as_ref();
     let code = guest.and_then(|guest| guest.exit_code).map_or_else(|| "unknown".to_owned(), |code| code.to_string());
-    format!(
-        "Client {} failed in {} (exit code {code})",
-        observation.name,
-        guest.and_then(|guest| guest.failed_phase.as_deref()).unwrap_or("an unknown phase")
-    )
+    match guest.and_then(|guest| guest.failed_phase.as_deref()) {
+        Some(phase) => format!("Client {} failed in {phase} (exit code {code})", observation.name),
+        None => format!("Client {} did not pass (exit code {code})", observation.name),
+    }
 }
 
 /// How a run that has started provisioning is going, from what its clients report. It ends when every execution has ended, so each one has its
@@ -304,6 +308,7 @@ fn execution_statuses(planned: &[TestExecutionStatus], observations: &[ClientObs
     planned
         .iter()
         .map(|planned| match observations.iter().find(|observation| observation.name == planned.name) {
+            Some(observation) if observation.recorded.is_some() => planned.clone(),
             Some(observation) => TestExecutionStatus {
                 identity_name: observation.identity_name.clone(),
                 phase: observation.guest.as_ref().map(|guest| guest.phase.clone()),
@@ -376,12 +381,22 @@ async fn ensure_clients(context: &Arc<ContextData>, test_run: &GnosisVPNTestRun,
     Ok(())
 }
 
-async fn observe_clients(context: &Arc<ContextData>, namespace: &str, clients: &[GnosisVPNClient]) -> Vec<ClientObservation> {
+/// The clients of the run, as they report. An execution that has ended keeps what was recorded: its machine is powered off, so it is not asked
+async fn observe_clients(context: &Arc<ContextData>, namespace: &str, clients: &[GnosisVPNClient], recorded: &[TestExecutionStatus]) -> Vec<ClientObservation> {
     let observations = clients.iter().map(|client| async move {
         let name = client.name_any();
+        let ended = recorded
+            .iter()
+            .find(|execution| execution.name == name && execution.verdict.is_some_and(|verdict| verdict != TestVerdict::Missing));
         let failed = client.status.as_ref().filter(|status| status.phase == GnosisVpnClientPhaseEnum::Failed);
         let client_failure = failed.map(|status| status.message.clone().unwrap_or_else(|| "no message".to_owned()));
-        let guest = if client_failure.is_some() {
+        let guest = if let Some(ended) = ended {
+            ended.phase.clone().map(|phase| GuestRunState {
+                phase,
+                exit_code: ended.exit_code,
+                failed_phase: None,
+            })
+        } else if client_failure.is_some() {
             None
         } else {
             match gnosis_vpn_client_vm::find_launcher_pod(&context.client, namespace, &name).await {
@@ -394,6 +409,7 @@ async fn observe_clients(context: &Arc<ContextData>, namespace: &str, clients: &
             identity_name: client.identity_name(),
             client_failure,
             guest,
+            recorded: ended.and_then(|ended| ended.verdict),
         }
     });
     futures::future::join_all(observations).await
@@ -572,7 +588,7 @@ async fn observe(context: &Arc<ContextData>, test_run: &GnosisVPNTestRun, curren
             Err(message) => return fail(context, test_run, format!("{message} while the run was starting")).await,
         }
     }
-    let observations = observe_clients(context, &namespace, &clients).await;
+    let observations = observe_clients(context, &namespace, &clients, &current.executions).await;
     let outcome = evaluate(&observations, expected, seconds_since(current.start_time.as_deref()), &limits_of(&clients));
     let mut status = base_status(test_run);
     status.phase = outcome.phase;
@@ -599,12 +615,21 @@ async fn observe(context: &Arc<ContextData>, test_run: &GnosisVPNTestRun, curren
     if status != *current {
         patch_status(context, test_run, &status).await?;
     }
+    // As soon as an execution has ended, its machine is powered off, without waiting for the others. Its verdict is recorded first, because
+    // a machine that is off cannot be asked. A machine that does not answer is asked again at the next reconciliation
+    for client in clients.iter().filter(|client| client.metadata.deletion_timestamp.is_none()) {
+        if let Some(verdict) = status.executions.iter().find(|execution| execution.name == client.name_any()).and_then(|execution| execution.verdict) {
+            if verdict != TestVerdict::Missing && !keeps_running(client, verdict != TestVerdict::Pass) {
+                stop_client(context, &namespace, client).await;
+            }
+        }
+    }
     Ok(Action::requeue(Duration::from_secs(constants::RECONCILE_SHORT_FREQUENCY)))
 }
 
-/// Whether a client of a finished run is kept running, as its test asked for
-fn keeps_running(client: &GnosisVPNClient, run_failed: bool) -> bool {
-    client.spec.test.as_ref().and_then(|test| test.keep_running).unwrap_or_default().keeps(run_failed)
+/// Whether the machine of a client stays up when its test has ended, as the run asked for. `OnFailure` keeps the machines whose test did not pass
+fn keeps_running(client: &GnosisVPNClient, not_passed: bool) -> bool {
+    client.spec.test.as_ref().and_then(|test| test.keep_running).unwrap_or_default().keeps(not_passed)
 }
 
 /// Powers off the virtual machine of a client, and says whether it has to be asked again. Its pod is left `Completed` with its logs, and the
@@ -626,14 +651,21 @@ async fn stop_client(context: &Arc<ContextData>, namespace: &str, client: &Gnosi
     true
 }
 
+/// Whether the execution of a client did not pass. One that gave no verdict did not either
+fn not_passed(status: &GnosisVpnTestRunStatus, client_name: &str) -> bool {
+    status.executions.iter().find(|execution| execution.name == client_name).and_then(|execution| execution.verdict) != Some(TestVerdict::Pass)
+}
+
 /// Succeeded and Failed: powers off the virtual machines of the clients, except those that the run keeps running (they have to be stopped by hand),
 /// and deletes the run after its TTL, and the clients with it
 async fn finish(context: &Arc<ContextData>, test_run: &GnosisVPNTestRun, current: &GnosisVpnTestRunStatus) -> Result<Action, Error> {
     let namespace = namespace_of(test_run)?;
     let clients = list_clients(context, test_run).await?;
-    let run_failed = current.phase == GnosisVpnTestRunPhaseEnum::Failed;
     let mut stopping = false;
-    for client in clients.iter().filter(|client| client.metadata.deletion_timestamp.is_none() && !keeps_running(client, run_failed)) {
+    for client in clients
+        .iter()
+        .filter(|client| client.metadata.deletion_timestamp.is_none() && !keeps_running(client, not_passed(current, &client.name_any())))
+    {
         stopping |= stop_client(context, &namespace, client).await;
     }
     let ttl = get_scenario(context, test_run)
@@ -709,7 +741,46 @@ mod tests {
             identity_name: Some("pool-1".to_owned()),
             client_failure: None,
             guest,
+            recorded: None,
         }
+    }
+
+    #[test]
+    fn an_execution_that_ended_keeps_its_recorded_verdict_when_its_machine_no_longer_answers() {
+        let mut ended = observation("r-0", None);
+        ended.recorded = Some(TestVerdict::Pass);
+        assert_eq!(execution_verdict(&ended), Some(TestVerdict::Pass));
+        let outcome = evaluate(&[ended.clone(), observation("r-1", guest("testing", None, None))], 2, 60, &LIMITS);
+        assert_eq!(outcome.phase, GnosisVpnTestRunPhaseEnum::Running, "the other execution is still testing");
+        let outcome = evaluate(&[ended, observation("r-1", guest("succeeded", Some(0), None))], 2, 60, &LIMITS);
+        assert_eq!(outcome.phase, GnosisVpnTestRunPhaseEnum::Succeeded);
+    }
+
+    #[test]
+    fn what_was_recorded_of_an_execution_that_ended_is_not_overwritten() {
+        let planned = TestExecutionStatus {
+            phase: Some("failed".to_owned()),
+            exit_code: Some(1),
+            verdict: Some(TestVerdict::Fail),
+            identity_name: Some("pool-1".to_owned()),
+            ..resolved().planned_executions("run-1")[0].clone()
+        };
+        let mut off = observation(&planned.name, None);
+        off.recorded = Some(TestVerdict::Fail);
+        assert_eq!(execution_statuses(std::slice::from_ref(&planned), &[off]), vec![planned]);
+    }
+
+    #[test]
+    fn only_the_machines_whose_test_did_not_pass_are_kept_on_failure() {
+        let mut status = GnosisVpnTestRunStatus {
+            executions: resolved().planned_executions("run-1"),
+            ..GnosisVpnTestRunStatus::default()
+        };
+        status.executions[0].verdict = Some(TestVerdict::Pass);
+        status.executions[1].verdict = Some(TestVerdict::Fail);
+        assert!(!not_passed(&status, &status.executions[0].name));
+        assert!(not_passed(&status, &status.executions[1].name));
+        assert!(not_passed(&status, &status.executions[2].name), "no verdict is not a pass");
     }
 
     #[test]

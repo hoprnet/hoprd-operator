@@ -110,7 +110,7 @@ pub enum KeepRunning {
     /// Always powered off
     #[default]
     Never,
-    /// Kept when the test has failed, powered off when it has succeeded
+    /// Kept when its test did not pass, powered off when it passed
     OnFailure,
     /// Always kept
     Always,

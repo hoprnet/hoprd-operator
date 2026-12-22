@@ -104,7 +104,7 @@ spec:
                   maxItems: 20
                   type: array
                 keepRunning:
-                  description: 'Whether the virtual machines keep running after the test has ended: `Never` (the default), `OnFailure` or `Always`. A developer who debugs a failure sets `OnFailure` to still send commands to the guest. The run is deleted after the TTL of the scenario, and its machines with it'
+                  description: 'Whether a virtual machine keeps running after its test has ended: `Never` (the default), `OnFailure` (the machines whose test did not pass) or `Always`. Each machine is powered off as soon as its own test has ended, without waiting for the others. A developer who debugs a failure sets `OnFailure` to still send commands to the guest. The run is deleted after the TTL of the scenario, and its machines with it'
                   enum:
                   - Never
                   - OnFailure
