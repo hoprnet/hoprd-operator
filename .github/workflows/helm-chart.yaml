@@ -16,7 +16,7 @@ on:
   workflow_call:
     inputs:
       chart_name:
-        description: "Chart directory under charts/ and chart name (cluster-hoprd, hoprd-crds, hoprd-operator)"
+        description: "Chart directory under charts/ and chart name (cluster-hoprd, identity-pool, hoprd-crds, hoprd-operator)"
         required: true
         type: string
       publish:

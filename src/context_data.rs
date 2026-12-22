@@ -16,6 +16,7 @@ use kube::{
 use crate::{
     constants,
     events::ResourceEvent,
+    gnosis_vpn_client::gnosis_vpn_client_resource::GnosisVPNClient,
     hoprd::hoprd_resource::Hoprd,
     identity_claim::identity_claim_resource::IdentityClaim,
     identity_hoprd::identity_hoprd_resource::IdentityHoprd,
@@ -163,8 +164,21 @@ impl ContextData {
             .iter()
             .map(|claim| format!("{}-{}{}", claim.namespace().unwrap_or_default(), constants::IDENTITY_CLAIM_HOLDER_PREFIX, claim.name_any()))
             .collect();
-        let all_holders: Vec<String> = hoprd_holders.into_iter().chain(claim_holders).collect();
-        // Unlock identities whose holder, a Hoprd node or an IdentityClaim, no longer exists
+        // ... or by a GnosisVPNClient
+        let api_clients = Api::<GnosisVPNClient>::all(self.client.clone());
+        let client_holders: Vec<String> = api_clients
+            .list(&ListParams::default())
+            .await
+            .map_err(|e| {
+                error!("Could not fetch GnosisVPNClient: {}", e);
+                "Could not fetch GnosisVPNClient".to_string()
+            })?
+            .items
+            .iter()
+            .map(|client| format!("{}-{}{}", client.namespace().unwrap_or_default(), constants::GNOSIS_VPN_CLIENT_HOLDER_PREFIX, client.name_any()))
+            .collect();
+        let all_holders: Vec<String> = hoprd_holders.into_iter().chain(claim_holders).chain(client_holders).collect();
+        // Unlock identities whose holder, a Hoprd node, an IdentityClaim or a GnosisVPNClient, no longer exists
         for identity_hoprd in locked_identities {
             let Some(hoprd_node_name) = identity_hoprd.status.as_ref().and_then(|status| status.hoprd_node_name.as_ref()) else {
                 continue;

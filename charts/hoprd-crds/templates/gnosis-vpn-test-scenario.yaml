@@ -1,0 +1,67 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: gnosisvpntestscenarios.hoprnet.org
+spec:
+  group: hoprnet.org
+  names:
+    kind: GnosisVPNTestScenario
+    plural: gnosisvpntestscenarios
+    singular: gnosisvpntestscenario
+    shortNames:
+      - gvpntestscenario
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+      - description: Default software under test
+        jsonPath: .spec.sut
+        name: SUT
+        type: string
+      - description: Creation timestamp
+        jsonPath: .metadata.creationTimestamp
+        name: Age
+        type: date
+      schema:
+        openAPIV3Schema:
+          description: The definition of a set of test cases, each one with the test environment it runs in and how many times it runs. It runs nothing by itself, each GnosisVPNTestRun that names it is a launch, with one test execution per count of each group. It only holds a default for the software under test, and each run can replace it
+          properties:
+            spec:
+              properties:
+                sut:
+                  description: Name of the GnosisVPNSUT, in the same namespace, that a run uses unless it names another. A scenario without one needs a run that names it
+                  type: string
+                testCases:
+                  description: The test cases of the scenario, each one in its environment and as many times as its count
+                  items:
+                    properties:
+                      testCase:
+                        description: Name of the GnosisVPNTestCase, in the same namespace
+                        type: string
+                      environment:
+                        description: Name of the GnosisVPNTestEnvironment, in the same namespace, that the executions of this test case run in
+                        type: string
+                      count:
+                        description: How many times the test case runs, each time on its own client (virtual machine) with its own identity picked by the operator. Defaults to 1. A run has at most 50 clients, all its groups together
+                        maximum: 50
+                        minimum: 1
+                        type: integer
+                    required:
+                    - testCase
+                    - environment
+                    type: object
+                  maxItems: 20
+                  minItems: 1
+                  type: array
+                ttlSecondsAfterFinished:
+                  description: Seconds after which a finished GnosisVPNTestRun is deleted, and with it its clients if any is left. Defaults to 3600
+                  minimum: 0
+                  type: integer
+              required:
+              - testCases
+              type: object
+          required:
+          - spec
+          type: object

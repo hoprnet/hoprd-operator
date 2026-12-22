@@ -94,6 +94,33 @@ rules:
   - watch
   - delete
 - apiGroups:
+  - "kubevirt.io"
+  resources:
+  - virtualmachines
+  verbs:
+  - get
+  - create
+  - list
+  - update
+  - patch
+  - watch
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+# Runs the readiness check of a GnosisVPNClient in the guest, through the QEMU guest agent of its virt-launcher pod
+- apiGroups:
+  - ""
+  resources:
+  - pods/exec
+  verbs:
+  - create
+- apiGroups:
   - "apps"
   resources:
   - deployments
@@ -126,6 +153,14 @@ rules:
   - identityhoprds/status
   - identityclaims
   - identityclaims/status
+  - gnosisvpnclients
+  - gnosisvpnclients/status
+  - gnosisvpnsuts
+  - gnosisvpntestcases
+  - gnosisvpntestenvironments
+  - gnosisvpntestscenarios
+  - gnosisvpntestruns
+  - gnosisvpntestruns/status
   - clusterhoprds
   - clusterhoprds/status
   - hoprds

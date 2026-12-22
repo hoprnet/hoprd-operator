@@ -189,6 +189,29 @@ status:
 
 Note: Keep in mind that the `network` attributes of a node cannot be modified.
 
+- **GnosisVPNClient**: This resource runs a Gnosis VPN client in a [KubeVirt](https://kubevirt.io) virtual machine (KubeVirt must be installed in the cluster). It is independent of the `ClusterHoprd` resources: there is no cluster of clients. It locks an `IdentityHoprd` of an `IdentityPool`, like a `Hoprd` node does, and releases it when it is deleted. The network of the client is the one of the pool. See the [specifications](./charts/hoprd-crds/templates/gnosis-vpn-client.yaml) for the fields that can be configured.
+Bellow is described the contents of a sample GnosisVPNClient:
+````
+apiVersion: hoprnet.org/v1alpha1
+kind: GnosisVPNClient
+metadata:
+  name: gvpn-client-1
+  namespace: core-team
+spec:
+  identityPoolName: hoprd-core-rotsee
+  identityName: hoprd-core-rotsee-1
+  version: snapshot        # snapshot, experimental, a release (1.3.0) or a published pre-release build (1.4.2+commit.1234f3e, 1.4.2+pr.1234)
+  ingressPorts:            # VPN traffic allowed in from anywhere. Nothing is allowed in when it is not set
+  - protocol: UDP
+    port: 51820
+````
+On the creation, the operator creates a `Secret` with the cloud-init user-data, a `NetworkPolicy` and a `VirtualMachine` (`runStrategy: Always`, ephemeral root disk) that are owned by the resource. The virtual machine boots the image `gnosis-vpn-client-vm` (`images/gnosis-vpn-client-vm`, configured with `gnosis_vpn_client.image`), which already contains one entrypoint script (`/opt/gnosisvpn/gvpn-vm`), git, the guest agent and a 20 GB disk. The user-data only carries the data of the client: the installation inputs (including the log level), the optional `clientMemoryMax` (as an input, the script writes the systemd drop-in) and the identity (`hopr.id` and `hopr.pass`, written before anything is installed), and starts `gvpn-vm run` as a transient systemd unit (`systemd-run`): cloud-init finishes in seconds instead of staying busy for the whole test, the run has its own cgroup and its own `systemctl status`/`journalctl -u gvpn-vm`, and the image needs no unit file. It runs the phases `download`, `dependencies`, `install`, `checkout` and `test` (all but `download` and `install` only when the client has a `spec.test`) and records the state in `/var/lib/gnosisvpn/state.json` (`gvpn-vm status`). `download` fetches the `gnosis_vpn-client` Debian package from the Artifact Registry (or the `snapshot`/`experimental` channel), `dependencies` installs nix (with flakes) for the test, `test` runs the script as root (an executable of the repository, or a command such as `nix`) and `install` installs it and runs `gnosis_vpn-ctl start-client` once, which only bootstraps the client and does not connect to any destination. A change in the spec recreates the virtual machine.
+The `status.phase` goes from `Initializing` to `Installing` once the virtual machine is created, and to `Ready` when the installation has finished and `gnosis_vpn-ctl status` reports the client running with exit nodes. It is `Failed` if the installation fails or the client is not ready 15 minutes after the virtual machine was created. The operator checks it by running a script in the guest through the QEMU guest agent (`virsh qemu-agent-command` in the `compute` container of the `virt-launcher` pod, which needs `pods/exec` permission). It uses the virtio channel instead of the network of the guest, so it keeps working when the VPN killswitch of the guest drops all its traffic.
+The serial console of the guest, which includes the installation and the log of the client (`/var/log/gnosisvpn/gnosisvpn.log`), is the log of the `guest-console-log` container of the `virt-launcher` pod:
+````
+kubectl logs -n core-team -l kubevirt.io=virt-launcher,vm.kubevirt.io/name=gvpn-client-1 -c guest-console-log
+````
+
 ## Development
 
 1. Use `kubectl apply -f hoprds.hoprnet.org.yaml` to create the CustomResourceDefinition inside Kubernetes.

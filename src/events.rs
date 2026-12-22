@@ -345,6 +345,81 @@ impl ResourceEvent for IdentityPoolEventEnum {
     }
 }
 
+pub enum GnosisVpnClientEventEnum {
+    Initializing,
+    Installing,
+    Ready,
+    Stopped,
+    Failed,
+    Modified,
+    Deleting,
+    Deleted,
+}
+
+impl ResourceEvent for GnosisVpnClientEventEnum {
+    fn to_event(&self, attribute: Option<String>) -> Event {
+        let parsed_attribute = unwrap_attribute(&attribute);
+        match self {
+            GnosisVpnClientEventEnum::Initializing => Event {
+                type_: EventType::Normal,
+                reason: "Initializing".to_string(),
+                note: Some("Starting the process of creating a new Gnosis VPN client".to_string()),
+                action: "Initializing Gnosis VPN client".to_owned(),
+                secondary: None,
+            },
+            GnosisVpnClientEventEnum::Installing => Event {
+                type_: EventType::Normal,
+                reason: "Installing".to_string(),
+                note: Some("The virtual machine is created and the Gnosis VPN client package is being installed".to_owned()),
+                action: "Installing Gnosis VPN client".to_string(),
+                secondary: None,
+            },
+            GnosisVpnClientEventEnum::Ready => Event {
+                type_: EventType::Normal,
+                reason: "Ready".to_string(),
+                note: Some("The Gnosis VPN client is running and reports exit nodes".to_owned()),
+                action: "Gnosis VPN client is ready".to_string(),
+                secondary: None,
+            },
+            GnosisVpnClientEventEnum::Stopped => Event {
+                type_: EventType::Normal,
+                reason: "Stopped".to_string(),
+                note: Some("The virtual machine was powered off, its logs stay in the pod and its identity is released".to_owned()),
+                action: "Gnosis VPN client is stopped".to_string(),
+                secondary: None,
+            },
+            GnosisVpnClientEventEnum::Failed => Event {
+                type_: EventType::Warning,
+                reason: "Failed".to_string(),
+                note: Some(format!("The Gnosis VPN client has failed: {}", parsed_attribute)),
+                action: "Gnosis VPN client is in a failed status".to_string(),
+                secondary: None,
+            },
+            GnosisVpnClientEventEnum::Modified => Event {
+                type_: EventType::Normal,
+                reason: "Modified".to_string(),
+                note: Some("Gnosis VPN client configuration change detected, the virtual machine is recreated".to_owned()),
+                action: "Gnosis VPN client reconfigured".to_string(),
+                secondary: None,
+            },
+            GnosisVpnClientEventEnum::Deleting => Event {
+                type_: EventType::Normal,
+                reason: "Deleting".to_string(),
+                note: Some("Gnosis VPN client is being deleted".to_owned()),
+                action: "Gnosis VPN client deletion started".to_string(),
+                secondary: None,
+            },
+            GnosisVpnClientEventEnum::Deleted => Event {
+                type_: EventType::Normal,
+                reason: "Deleted".to_string(),
+                note: Some("Gnosis VPN client is deleted".to_owned()),
+                action: "Gnosis VPN client deletion finished".to_string(),
+                secondary: None,
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

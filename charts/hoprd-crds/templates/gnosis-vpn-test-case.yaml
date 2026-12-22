@@ -1,0 +1,81 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: gnosisvpntestcases.hoprnet.org
+spec:
+  group: hoprnet.org
+  names:
+    kind: GnosisVPNTestCase
+    plural: gnosisvpntestcases
+    singular: gnosisvpntestcase
+    shortNames:
+      - gvpntestcase
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+      - description: Repository of the test
+        jsonPath: .spec.repository
+        name: Repository
+        type: string
+      - description: Branch, tag or commit of the repository
+        jsonPath: .spec.ref
+        name: Ref
+        type: string
+      - description: Script of the repository
+        jsonPath: .spec.command[0]
+        name: Command
+        type: string
+      - description: Creation timestamp
+        jsonPath: .metadata.creationTimestamp
+        name: Age
+        type: date
+      schema:
+        openAPIV3Schema:
+          description: What one end user does on one client, for how long, and how it is run, that is, a parametrized sequence of test steps that fulfils one business goal and emulates a role of an end user (a persona). The steps live in the repository. The exit code of the command is the result, 0 passes, 3 is inconclusive (the test could not run) and any other code fails. It runs nothing by itself, a GnosisVPNTestScenario lists it
+          properties:
+            spec:
+              properties:
+                repository:
+                  description: Git repository of the test, an https:// URL
+                  maxLength: 200
+                  pattern: '^https://[A-Za-z0-9._~:-]+/[A-Za-z0-9._~/:-]+$'
+                  type: string
+                ref:
+                  description: Branch, tag or commit of the repository
+                  maxLength: 200
+                  pattern: '^[A-Za-z0-9._+/][A-Za-z0-9._+/-]*$'
+                  type: string
+                command:
+                  description: 'What is run, like the command of a container. The first element is an executable of the repository (a path with a slash, relative to its root, such as scripts/test.sh) or a command of the guest (nix), and the rest are its first arguments, such as [nix, develop, -c, just, run-e2e]'
+                  items:
+                    maxLength: 1024
+                    type: string
+                  maxItems: 64
+                  minItems: 1
+                  type: array
+                  x-kubernetes-validations:
+                  - message: the first element of command must be a path or a command name, with letters, digits and . _ / - (200 characters at most)
+                    rule: "self[0].size() <= 200 && self[0].matches('^[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$')"
+                args:
+                  description: Arguments added after the command, such as the persona and the duration
+                  items:
+                    maxLength: 1024
+                    type: string
+                  maxItems: 64
+                  type: array
+                timeoutSeconds:
+                  description: Seconds the command may take in each client before it is cut. Defaults to 3600
+                  maximum: 86400
+                  minimum: 1
+                  type: integer
+              required:
+              - repository
+              - ref
+              - command
+              type: object
+          required:
+          - spec
+          type: object

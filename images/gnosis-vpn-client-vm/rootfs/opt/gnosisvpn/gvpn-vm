@@ -1,0 +1,470 @@
+#!/usr/bin/env bash
+# gvpn-vm: the single entrypoint of the Gnosis VPN client guest. It is baked in the VM image (images/gnosis-vpn-client-vm).
+#
+#   gvpn-vm run     runs the phases below, as root. Started once by the cloud-init of the operator (systemd-run)
+#   gvpn-vm ready   exit 0 when the client is installed, running and reports at least one exit node; 3 when a phase failed; 1 otherwise
+#   gvpn-vm status  prints the state as JSON: {"phase":"testing","exitCode":null,"failedPhase":null}
+#
+# Phases (the test ones only when the operator gave a test):
+#   download -> dependencies -> install -> checkout -> test -> succeeded | failed
+# The VPN is not connected before the test, so the guest still reaches the git host when the repository is cloned.
+#
+# The inputs are read from /etc/gnosisvpn/vm.env, written by the operator with validated values:
+#   GNOSISVPN_USER            user that runs the client (the client refuses root)
+#   GNOSISVPN_VERSION         `snapshot`, `experimental`, a release (e.g. 1.3.0) or a pre-release build (e.g. 1.4.2+commit.1234f3e)
+#   GNOSISVPN_NETWORK         network of the identity, also the name of the folders of the client state
+#   GNOSISVPN_CLIENT_MEMORY_MAX optional, memory limit of the client service
+#   GNOSISVPN_TELEMETRY_ENDPOINT, _SERVICE_NAME, _INTERVAL and _LABELS (name=value,...) optional, forward the metrics of the client to an OTLP collector
+#   TEST_REPOSITORY, TEST_REF, TEST_COMMAND and TEST_ARGS (bash arrays: the command and its first arguments, then the arguments), TEST_TIMEOUT_SECONDS: the test, optional as a whole
+#   any exported variable of the test (GVPN_TEST_RUN, GVPN_CLIENT_INDEX, GVPN_NUM_CLIENTS...)
+#
+# The output reaches the serial console (StandardOutput=journal+console), which KubeVirt exposes as the logs of the virt-launcher pod.
+set -euo pipefail
+
+VM_ENV_FILE="${VM_ENV_FILE:-/etc/gnosisvpn/vm.env}"
+STATE_DIR="${STATE_DIR:-/var/lib/gnosisvpn}"
+LOG_DIR="${LOG_DIR:-/var/log/gnosisvpn}"
+TEST_SRC_DIR="${TEST_SRC_DIR:-/opt/gnosisvpn/test-repo}"
+DEB_PATH="${DEB_PATH:-/tmp/gnosisvpn.deb}"
+TELEMETRY_BIN="${TELEMETRY_BIN:-/usr/bin/gnosis_vpn-telemetry}"
+TELEMETRY_UNIT_DIR="${TELEMETRY_UNIT_DIR:-/etc/systemd/system}"
+
+log() {
+    echo "[gvpn-vm] $*"
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# State: one JSON file, read by `status` and by the operator through the guest agent
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+# set_state <phase> [exit code] [failed phase]
+set_state() {
+    mkdir -p "$STATE_DIR"
+    jq -n --arg phase "$1" --arg code "${2:-}" --arg failed "${3:-}" \
+        '{phase: $phase, exitCode: (if $code == "" then null else ($code | tonumber) end), failedPhase: (if $failed == "" then null else $failed end)}' \
+        > "$STATE_DIR/state.json.tmp"
+    mv "$STATE_DIR/state.json.tmp" "$STATE_DIR/state.json"
+}
+
+current_phase() {
+    jq -r '.phase' "$STATE_DIR/state.json" 2>/dev/null || echo "none"
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Inputs
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+# Reads the inputs written by the operator. The variables are exported: the installation of the package reads some of them.
+load_inputs() {
+    if [ ! -r "$VM_ENV_FILE" ]; then
+        log "$VM_ENV_FILE is missing: the operator did not provide the inputs"
+        return 1
+    fi
+    set -a
+    # shellcheck source=/dev/null
+    source "$VM_ENV_FILE"
+    set +a
+    : "${GNOSISVPN_USER:?}" "${GNOSISVPN_VERSION:?}" "${GNOSISVPN_NETWORK:?}"
+}
+
+has_test() {
+    [ -n "${TEST_REPOSITORY:-}" ]
+}
+
+# Retries a transient network failure a few times with a short backoff, so a single flaky download does not abort the whole script.
+retry() {
+    local attempts=5
+    local delay=5
+    local n=1
+    until "$@"; do
+        if (( n >= attempts )); then
+            log "Command failed after ${attempts} attempts: $*"
+            return 1
+        fi
+        log "Command failed (attempt ${n}/${attempts}), retrying in ${delay}s: $*"
+        sleep "$delay"
+        n=$((n + 1))
+    done
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Phase: download
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+# The .deb files are published in a public Artifact Registry, so plain curl is enough (no gcloud, no login).
+GAR_API="https://artifactregistry.googleapis.com"
+GAR_REPO="projects/gnosisvpn-production/locations/europe-west3/repositories/rust-binaries"
+
+# Finds the .deb for GNOSISVPN_VERSION in the registry and sets download_url and registry_sha256.
+# The registry writes pre-release versions with a '+' (1.4.2+pr.1234), so 1.4.2-pr.1234 is accepted as well.
+resolve_from_registry() {
+    local version="$GNOSISVPN_VERSION"
+    version="${version/-pr./+pr.}"
+    version="${version/-commit./+commit.}"
+
+    # List the files of that version and keep the first amd64 .deb. Each file looks like:
+    # {"name":".../files/gnosis_vpn:1.4.2:gnosisvpn_1.4.2_amd64.deb","hashes":[{"type":"SHA256","value":"<base64>"}],...}
+    local files file
+    files=$(retry curl -fsSG "${GAR_API}/v1/${GAR_REPO}/files" \
+        --data-urlencode "filter=owner=\"${GAR_REPO}/packages/gnosis_vpn/versions/${version}\"" \
+        --data-urlencode "pageSize=100")
+    file=$(jq -c '[.files[]? | select(.name | endswith("_amd64.deb"))] | first // empty' <<<"$files")
+    if [ -z "$file" ]; then
+        log "No amd64 .deb found for version ${version} in the Artifact Registry. Only published builds can be installed."
+        return 1
+    fi
+
+    # The file id is the part of the name after "/files/". It has ':' in it, so it must be URL-encoded in the download URL.
+    local file_id file_id_encoded
+    file_id=$(jq -r '.name | split("/files/")[1]' <<<"$file")
+    file_id_encoded=$(jq -rn --arg id "$file_id" '$id | @uri')
+    download_url="${GAR_API}/download/v1/${GAR_REPO}/files/${file_id_encoded}:download?alt=media"
+
+    # The registry gives the SHA256 in base64, sha256sum wants hex.
+    registry_sha256=$(jq -r '.hashes[] | select(.type == "SHA256") | .value' <<<"$file" | base64 -d | od -An -vtx1 | tr -d ' \n')
+
+    log "Found ${file_id} in the Artifact Registry"
+}
+
+phase_download() {
+    local manifest_url="https://download.gnosisvpn.io/manifests/linux-amd64.json"
+    local version
+    download_url=""
+    registry_sha256=""
+    case "$GNOSISVPN_VERSION" in
+        snapshot|experimental)
+            log "Resolving the latest ${GNOSISVPN_VERSION} build..."
+            download_url=$(retry curl -fsSL "$manifest_url" | jq -r ".channels.${GNOSISVPN_VERSION}.download_url")
+            version=$(retry curl -fsSL "$manifest_url" | jq -r ".channels.${GNOSISVPN_VERSION}.version")
+            log "Downloading ${GNOSISVPN_VERSION} build ${version}..."
+            ;;
+        *)
+            resolve_from_registry
+            version="$GNOSISVPN_VERSION"
+            log "Downloading gnosisvpn ${version}..."
+            ;;
+    esac
+    retry curl -fsSL "$download_url" -o "$DEB_PATH"
+    echo "$version" > "$STATE_DIR/client_version.txt"
+    if [ -n "$registry_sha256" ]; then
+        echo "${registry_sha256}  ${DEB_PATH}" | sha256sum -c --status
+        log "sha256 of the package verified against the registry"
+    fi
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Phase: dependencies. What the test needs: nix with flakes (the repository of the test brings the rest in its flake)
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+# The image already has the packages and the package lists from when it was built, so this normally downloads nothing.
+# If the install fails (a package that is newer than the image), it refreshes the lists and tries again.
+# DPkg::Lock::Timeout waits for the dpkg lock instead of failing if another apt process holds it.
+apt_install() {
+    apt-get install -y -o DPkg::Lock::Timeout=120 "$@" && return 0
+    retry apt-get update
+    retry apt-get install -y -o DPkg::Lock::Timeout=120 "$@"
+}
+
+phase_dependencies() {
+    apt_install nix-setup-systemd
+    printf 'experimental-features = nix-command flakes\naccept-flake-config = true\n' >> /etc/nix/nix.conf
+    ln -sf /nix/var/nix/profiles/default/bin/nix /usr/local/bin/nix
+    systemctl restart nix-daemon
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Phase: install
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+# The registry only has amd64 packages.
+check_architecture() {
+    if [ "$(dpkg --print-architecture)" != "amd64" ]; then
+        log "The Gnosis VPN client package is only published for amd64"
+        return 1
+    fi
+}
+
+# The identity files are written by cloud-init (write_files) as root-owned parent folders: the tree must be private to the client user.
+set_permissions() {
+    log "Giving ${GNOSISVPN_USER} its identity tree"
+    mkdir -p "/home/${GNOSISVPN_USER}/.cache/gnosisvpn"
+    chown -R "${GNOSISVPN_USER}:${GNOSISVPN_USER}" "/home/${GNOSISVPN_USER}/.local" "/home/${GNOSISVPN_USER}/.cache"
+    # u=rwX,go= gives dirs 0700 and files 0600 in one pass.
+    chmod -R u=rwX,go= "/home/${GNOSISVPN_USER}/.local/share/gnosisvpn" "/home/${GNOSISVPN_USER}/.cache/gnosisvpn"
+}
+
+# The identity must be in place before the package is installed: its postinstall starts the client, and a client that finds no
+# hopr.id/hopr.pass creates its own and keeps running with a different configuration. Fail here instead of installing.
+require_identity() {
+    local dir="/home/${GNOSISVPN_USER}/.local/share/gnosisvpn/networks/${GNOSISVPN_NETWORK}"
+    local file
+    for file in hopr.id hopr.pass; do
+        if [ ! -s "${dir}/${file}" ]; then
+            log "${dir}/${file} is missing or empty: refusing to install the client without its identity"
+            return 1
+        fi
+    done
+    log "Identity found in ${dir}"
+}
+
+# The environment of the client (spec.envVars) needs no step here: the operator writes /etc/gnosisvpn/client.env and a systemd drop-in that loads it after
+# the EnvironmentFile lines of the package, so it only takes effect when the service is restarted after the installation.
+
+# Optional memory limit of the client service (e.g. 2G), as a systemd drop-in so the package's own unit is not touched.
+set_memory_limit() {
+    [ -n "${GNOSISVPN_CLIENT_MEMORY_MAX:-}" ] || return 0
+    mkdir -p /etc/systemd/system/gnosisvpn.service.d
+    printf '[Service]\nMemoryMax=%s\nOOMPolicy=stop\n' "$GNOSISVPN_CLIENT_MEMORY_MAX" > /etc/systemd/system/gnosisvpn.service.d/memory.conf
+    log "Memory limit of the client: ${GNOSISVPN_CLIENT_MEMORY_MAX}"
+}
+
+# One time action of the bootstrap: starts the client application (it only bootstraps it, it does not connect to any destination).
+# The client stops by itself after an hour without any interaction. The worker runs as whoever sends the command and the client refuses root.
+# The daemon needs a moment to answer after it is restarted, so it is retried for up to 5 minutes.
+start_client() {
+    log "Starting the client..."
+    timeout 300 bash -c "until runuser -u '${GNOSISVPN_USER}' -- /usr/bin/gnosis_vpn-ctl start-client 1h; do sleep 5; done"
+}
+
+# Forwards the metrics of the client to an OTLP collector, when the operator gave an endpoint (spec.telemetry).
+# gnosis_vpn-telemetry is a binary of the gnosisvpn package (a separate one from the client): every interval it runs `gnosis_vpn-ctl telemetry` and pushes
+# the result over OTLP/HTTP. It runs as a service of the user of the client, which `gnosis_vpn-ctl` needs. The unit is enabled, so it also starts after a
+# reboot of the guest (this phase does not run again), and systemd starts it again, without a limit, if it dies. Its log is in the journal.
+# The values come from the operator, validated: plain characters, so they are written to the unit as they are.
+# Fails when the service does not stay up, and the installation only warns about it: the client works without the metrics.
+start_telemetry() {
+    [ -n "${GNOSISVPN_TELEMETRY_ENDPOINT:-}" ] || return 0
+    if [ ! -x "$TELEMETRY_BIN" ]; then
+        log "WARNING: the metrics are not forwarded: $TELEMETRY_BIN does not exist"
+        return 0
+    fi
+    local pair pairs=() labels=""
+    IFS=, read -r -a pairs <<< "${GNOSISVPN_TELEMETRY_LABELS:-}"
+    for pair in ${pairs[@]+"${pairs[@]}"}; do
+        labels+=" --label $pair"
+    done
+    mkdir -p "$TELEMETRY_UNIT_DIR"
+    cat > "$TELEMETRY_UNIT_DIR/gnosis_vpn-telemetry.service" <<UNIT
+[Unit]
+Description=Forwards the metrics of the Gnosis VPN client to an OTLP collector
+After=gnosisvpn.service
+StartLimitIntervalSec=0
+
+[Service]
+User=${GNOSISVPN_USER}
+ExecStart=${TELEMETRY_BIN} --endpoint ${GNOSISVPN_TELEMETRY_ENDPOINT} --service-name ${GNOSISVPN_TELEMETRY_SERVICE_NAME:-gnosis_vpn} --interval ${GNOSISVPN_TELEMETRY_INTERVAL:-15s}${labels}
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    log "Forwarding the metrics of the client to $GNOSISVPN_TELEMETRY_ENDPOINT"
+    systemctl daemon-reload
+    systemctl enable --now gnosis_vpn-telemetry.service
+    sleep 2
+    systemctl is-active --quiet gnosis_vpn-telemetry.service || { log "WARNING: gnosis_vpn-telemetry is not running"; return 1; }
+}
+
+phase_install() {
+    check_architecture
+    set_permissions
+    require_identity
+
+    log "Installing gnosisvpn package..."
+    export GNOSISVPN_NETWORK
+    apt_install "$DEB_PATH"
+    rm -f "$DEB_PATH"
+
+    # The memory limit and the environment of the client (the drop-ins) only take effect after a restart
+    set_memory_limit
+    systemctl daemon-reload
+    systemctl restart gnosisvpn.service
+    start_client
+    start_telemetry || log "WARNING: the metrics of the client are not forwarded (see journalctl -u gnosis_vpn-telemetry)"
+    touch "$STATE_DIR/install.done"
+    log "gnosisvpn client installed and started"
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Phase: checkout. Clones TEST_REPOSITORY at TEST_REF (a branch, a tag or a commit) into TEST_SRC_DIR. TEST_COMMAND[0] must be executable
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+phase_checkout() {
+    rm -rf "$TEST_SRC_DIR"
+    mkdir -p "$TEST_SRC_DIR"
+    (
+        cd "$TEST_SRC_DIR"
+        git init --quiet
+        git remote add origin "$TEST_REPOSITORY"
+        retry git fetch --quiet --depth 1 origin "$TEST_REF"
+        git checkout --quiet FETCH_HEAD
+        # A path is an executable of the repository, anything else a command of the guest
+        if [[ "${TEST_COMMAND[0]}" == */* ]]; then
+            if [ ! -f "${TEST_COMMAND[0]}" ]; then
+                log "test command not found: ${TEST_COMMAND[0]}"
+                exit 1
+            fi
+            if [ ! -x "${TEST_COMMAND[0]}" ]; then
+                log "test command is not executable: ${TEST_COMMAND[0]} (git update-index --chmod=+x)"
+                exit 1
+            fi
+        fi
+        log "test checked out: $TEST_REPOSITORY @ $(git rev-parse --short HEAD)"
+    )
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Phase: test. Runs TEST_COMMAND then TEST_ARGS (a repository executable runs directly, so its shebang decides the interpreter) as root and the exported variables of the inputs. The exit code of the script is the result:
+# 124 means that TEST_TIMEOUT_SECONDS was exceeded
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+phase_test() {
+    # Interface for test authors: the operator sets GVPN_TEST_RUN, GVPN_CLIENT_INDEX and GVPN_NUM_CLIENTS in the inputs
+    export HOME="${HOME:-/root}"
+    cd "$TEST_SRC_DIR"
+    log "test starts: ${TEST_COMMAND[*]} ${TEST_ARGS[*]:-} (timeout ${TEST_TIMEOUT_SECONDS:-3600}s)"
+    local code=0
+    local command=("${TEST_COMMAND[@]}")
+    [[ "${command[0]}" == */* ]] && command[0]="./${command[0]}"
+    timeout --kill-after=30 "${TEST_TIMEOUT_SECONDS:-3600}" "${command[@]}" "${TEST_ARGS[@]}" || code=$?
+    if [ "$code" -eq 124 ]; then
+        log "test timed out after ${TEST_TIMEOUT_SECONDS:-3600}s"
+    fi
+    log "test ends: exit code $code"
+    return "$code"
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Orchestration
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+# run_phase <state> <function>: sets the state, runs the phase and stops the whole run when it fails. The failing code goes to the state
+run_phase() {
+    local state="$1" phase_function="$2" code=0
+    set_state "$state"
+    "$phase_function" || code=$?
+    if [ "$code" -ne 0 ]; then
+        log "Phase ${state} failed with exit code ${code}"
+        set_state failed "$code" "$state"
+        return "$code"
+    fi
+}
+
+# Forwards the log of the client to the serial console (the log of the virt-launcher pod), between a line that says so and, when it stops, another one.
+# It runs in a loop of this process, so a `tail` that dies is started again (and its error goes to gvpn-vm.log). The first `tail` prints the whole
+# log, which does not exist until the client starts: -F waits for it. The ones after a failure print only what is new.
+forward_client_log() {
+    mkdir -p "$LOG_DIR"
+    log "----------------------------------------------------------------------------"
+    log "The next lines are the log of the Gnosis VPN client ($LOG_DIR/gnosisvpn.log)"
+    log "----------------------------------------------------------------------------"
+    (
+        from="+1"
+        while :; do
+            tail -n "$from" -F "$LOG_DIR/gnosisvpn.log" > "${CONSOLE:-/dev/ttyS0}" 2>> "$LOG_DIR/gvpn-vm.log"
+            from=0
+            command sleep 2
+        done
+    ) &
+    forwarder_pid=$!
+}
+
+# Stops reading the log of the client. The client keeps running and writing it
+stop_forwarding() {
+    [ -n "${forwarder_pid:-}" ] || return 0
+    pkill -P "$forwarder_pid" 2>/dev/null || true
+    kill "$forwarder_pid" 2>/dev/null || true
+    wait "$forwarder_pid" 2>/dev/null || true
+    forwarder_pid=""
+    log "----------------------------------------------------------------------------"
+    log "Stopped reading the log of the Gnosis VPN client: it keeps running, its log is in $LOG_DIR/gnosisvpn.log"
+    log "----------------------------------------------------------------------------"
+}
+
+run_all() {
+    mkdir -p "$STATE_DIR" "$LOG_DIR"
+    load_inputs || { set_state failed 1 inputs; return 1; }
+    forward_client_log
+    run_phase downloading phase_download || return $?
+    if has_test; then
+        run_phase installing-dependencies phase_dependencies || return $?
+    fi
+    run_phase installing phase_install || return $?
+    if has_test; then
+        run_phase checking-out phase_checkout || return $?
+        run_phase testing phase_test || return $?
+        set_state succeeded 0
+        return 0
+    fi
+    set_state ready
+}
+
+cmd_run() {
+    exec > >(tee -a "$LOG_DIR/gvpn-vm.log") 2>&1
+    local code=0
+    run_all || code=$?
+    log "Run finished with exit code ${code}"
+    if has_test; then
+        # The test is over, so is its output: the client keeps running, but its log is not needed on the console any more
+        stop_forwarding
+    else
+        # A client without a test stays up, and keeps forwarding its log until the VM is deleted
+        wait "${forwarder_pid:-}" 2>/dev/null || sleep infinity
+    fi
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# ready and status, used by the operator through the guest agent
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+cmd_ready() {
+    local phase
+    phase="$(current_phase)"
+    if [ "$phase" = "failed" ]; then
+        echo "failed in $(jq -r '.failedPhase' "$STATE_DIR/state.json")" >&2
+        return 3
+    fi
+    if [ ! -f "$STATE_DIR/install.done" ]; then
+        echo "install not finished ($phase)" >&2
+        return 1
+    fi
+    set -a
+    # shellcheck source=/dev/null
+    source "$VM_ENV_FILE"
+    set +a
+    # The client refuses to run as root, so its CLI is asked as its own user.
+    local status_json
+    if ! status_json="$(runuser -u "${GNOSISVPN_USER}" -- gnosis_vpn-ctl -o json status)"; then
+        echo "gnosis_vpn-ctl status failed" >&2
+        return 1
+    fi
+    if echo "${status_json}" | jq -e '.data.run_mode.type == "running" and .data.run_mode.hopr_status.type == "running" and ((.data.destinations // []) | length > 0)' > /dev/null; then
+        echo "${status_json}" | jq -c '{run_mode: .data.run_mode.type, hopr_status: .data.run_mode.hopr_status.type, exit_nodes: (.data.destinations | length)}'
+        return 0
+    fi
+    echo "client not ready: $(echo "${status_json}" | jq -c '{run_mode: .data.run_mode.type, hopr_status: .data.run_mode.hopr_status.type, exit_nodes: ((.data.destinations // []) | length)}')" >&2
+    return 1
+}
+
+cmd_status() {
+    if [ -f "$STATE_DIR/state.json" ]; then
+        jq -c . "$STATE_DIR/state.json"
+    else
+        echo '{"phase":"none","exitCode":null,"failedPhase":null}'
+    fi
+}
+
+main() {
+    case "${1:-}" in
+        run) cmd_run ;;
+        ready) cmd_ready ;;
+        status) cmd_status ;;
+        *) echo "usage: gvpn-vm run|ready|status" >&2; return 64 ;;
+    esac
+}
+
+# Sourcing the file (the tests do) only defines the functions
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main "$@"
+fi

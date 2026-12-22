@@ -1,0 +1,14 @@
+# Example. Use real identities and set the password with --set identityPassword=...
+network: piz-palu-prod
+identityPassword: change-me
+identities:
+  piz-palu-prod-node-1:
+    identityFile: ZXhhbXBsZQ==
+    nodeAddress: "0x25d2167504b1560ac54c2b3a54321aed6dd3e7c7"
+    safeAddress: "0xbde6e77e09d7c67259f858eb8adf04611debc79f"
+    moduleAddress: "0xbfc890fd12bf2dfbb8dd64ac37901d7701c0d14a"
+  piz-palu-prod-node-2:
+    identityFile: ZXhhbXBsZQ==
+    nodeAddress: "0x0d804bb3907e2b22beb0c81c54389a557ec5fa1b"
+    safeAddress: "0xbde6e77e09d7c67259f858eb8adf04611debc79f"
+    moduleAddress: "0xbfc890fd12bf2dfbb8dd64ac37901d7701c0d14a"

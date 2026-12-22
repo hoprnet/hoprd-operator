@@ -12,6 +12,8 @@ mod cluster;
 mod constants;
 mod context_data;
 mod events;
+mod gnosis_vpn_client;
+mod gnosis_vpn_test;
 mod hoprd;
 mod identity_claim;
 mod identity_hoprd;
@@ -101,14 +103,26 @@ async fn start_controllers(operator_config: operator_config::OperatorConfig) -> 
     let controller_identity_claim = identity_claim::identity_claim_controller::run(client.clone(), context_data.clone()).fuse();
     let controller_hoprd = hoprd::hoprd_controller::run(client.clone(), context_data.clone(), deployment_writer).fuse();
     let controller_cluster = cluster::cluster_controller::run(client.clone(), context_data.clone()).fuse();
+    let controller_gnosis_vpn_client = gnosis_vpn_client::gnosis_vpn_client_controller::run(client.clone(), context_data.clone()).fuse();
+    let controller_gnosis_vpn_test_run = gnosis_vpn_test::gnosis_vpn_test_run_controller::run(client.clone(), context_data.clone()).fuse();
 
-    pin_mut!(controller_identity_pool, controller_identity_hoprd, controller_identity_claim, controller_hoprd, controller_cluster);
+    pin_mut!(
+        controller_identity_pool,
+        controller_identity_hoprd,
+        controller_identity_claim,
+        controller_hoprd,
+        controller_cluster,
+        controller_gnosis_vpn_client,
+        controller_gnosis_vpn_test_run
+    );
     select! {
         () = controller_identity_pool => println!("Controller IdentityPool exited"),
         () = controller_identity_hoprd => println!("Controller IdentityHoprd exited"),
         () = controller_identity_claim => println!("Controller IdentityClaim exited"),
         () = controller_hoprd => println!("Controller Hoprd exited"),
         () = controller_cluster => println!("Controller ClusterHoprd exited"),
+        () = controller_gnosis_vpn_client => println!("Controller GnosisVPNClient exited"),
+        () = controller_gnosis_vpn_test_run => println!("Controller GnosisVPNTestRun exited"),
     }
     Ok(())
 }

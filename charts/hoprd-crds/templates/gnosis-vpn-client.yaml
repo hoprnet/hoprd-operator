@@ -1,0 +1,199 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: gnosisvpnclients.hoprnet.org
+spec:
+  group: hoprnet.org
+  names:
+    kind: GnosisVPNClient
+    plural: gnosisvpnclients
+    singular: gnosisvpnclient
+    shortNames:
+      - gvpnclient
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+      - description: Phase of the client
+        jsonPath: .status.phase
+        name: Phase
+        type: string
+      - description: Identity pool name
+        jsonPath: .spec.identityPoolName
+        name: Pool
+        type: string
+      - description: Identity name
+        jsonPath: .status.identityName
+        name: Identity
+        type: string
+      - description: Version of the Gnosis VPN client package
+        jsonPath: .spec.version
+        name: Version
+        type: string
+      - description: Creation timestamp
+        jsonPath: .metadata.creationTimestamp
+        name: Age
+        type: date
+      schema:
+        openAPIV3Schema:
+          description: A KubeVirt virtual machine running the Gnosis VPN client with an identity locked from an IdentityPool
+          properties:
+            spec:
+              properties:
+                identityPoolName:
+                  description: Name of the Identity Pool, in the same namespace, the identity is locked from. It also sets the network of the client
+                  type: string
+                identityName:
+                  description: Name of the IdentityHoprd of the pool that the client runs with. The client picks and locks a Ready identity of the pool when it is not set
+                  type: string
+                version:
+                  description: Version of the Gnosis VPN client package. `snapshot`, `experimental`, a release such as 1.3.0 or a published pre-release build such as 1.4.2+commit.1234f3e or 1.4.2+pr.1234 (`-` is accepted instead of `+`)
+                  pattern: '^[A-Za-z0-9._+-]+$'
+                  type: string
+                clientMemoryMax:
+                  description: Memory limit (systemd MemoryMax) of the Gnosis VPN client service inside the guest, e.g. 2G. No limit when it is not set
+                  pattern: '^[A-Za-z0-9]+$'
+                  type: string
+                envVars:
+                  additionalProperties:
+                    type: string
+                  description: Environment variables of the Gnosis VPN client service, to configure it without a field of this resource for each setting, such as RUST_LOG
+                  maxProperties: 64
+                  type: object
+                telemetry:
+                  description: Forwards the metrics of the client to an OTLP collector, with gnosis_vpn-telemetry (a process of the guest that reads them from the client and pushes them over OTLP/HTTP). Setting it turns the forwarding on. The operator also labels the pod, so the collector accepts it, and labels the metrics with what identifies the client
+                  properties:
+                    endpoint:
+                      description: Base URL of the OTLP/HTTP collector, such as http://collector:4318. The otlp.endpoint of the configuration of the operator when it is not set (it has to be an OTLP/HTTP URL then, not the gRPC port that hoprd may use)
+                      pattern: '^https?://[A-Za-z0-9._~:/-]+$'
+                      type: string
+                    serviceName:
+                      description: service.name of the metrics. Defaults to gnosis_vpn
+                      pattern: '^[A-Za-z0-9._-]+$'
+                      type: string
+                    interval:
+                      description: Time between two pushes, such as 15s or 1m. Defaults to 15s
+                      pattern: '^[0-9]+(ms|s|m|h)$'
+                      type: string
+                    labels:
+                      additionalProperties:
+                        type: string
+                      description: More labels of the metrics. The operator sets the network, the identity pool, the node and safe addresses, the client, its test scenario and its test run, and a label of yours with the same name replaces them
+                      maxProperties: 32
+                      type: object
+                  type: object
+                vm:
+                  description: Size and image of the virtual machine
+                  properties:
+                    cpuCores:
+                      description: Virtual CPU cores. Defaults to 2
+                      minimum: 1
+                      type: integer
+                    memory:
+                      description: Memory of the guest. Defaults to 4Gi
+                      pattern: '^[0-9]+(Mi|Gi)$'
+                      type: string
+                    image:
+                      description: containerDisk image of the guest, an Ubuntu cloud image. The default of the operator configuration is used when it is not set
+                      type: string
+                    nodeSelector:
+                      additionalProperties:
+                        type: string
+                      description: Labels that a Kubernetes node must have to run the virtual machine (the nodeSelector of its pod). All of them must match. It can run on any node when it is not set
+                      type: object
+                    affinity:
+                      description: 'Scheduling rules of the virtual machine: a Kubernetes affinity (nodeAffinity, podAffinity, podAntiAffinity), copied as it is to the pod of the VM. It allows what nodeSelector cannot say, such as several accepted values or a preference. Kubernetes validates it when the VM is created'
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                  type: object
+                ingressPorts:
+                  description: Ports that accept ingress traffic from anywhere, which the VPN traffic needs. Nothing can connect to the VM when it is not set
+                  items:
+                    properties:
+                      protocol:
+                        enum:
+                        - TCP
+                        - UDP
+                        type: string
+                      port:
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                    required:
+                    - protocol
+                    - port
+                    type: object
+                  type: array
+                test:
+                  description: Test that the VM clones at boot and runs when the operator starts it
+                  properties:
+                    repository:
+                      type: string
+                    ref:
+                      type: string
+                    command:
+                      description: The command and its first arguments. The first element is an executable of the repository (a path with a slash) or a command of the guest (nix)
+                      items:
+                        type: string
+                      minItems: 1
+                      type: array
+                    args:
+                      items:
+                        type: string
+                      type: array
+                    timeoutSeconds:
+                      minimum: 1
+                      type: integer
+                    env:
+                      additionalProperties:
+                        type: string
+                      type: object
+                    keepRunning:
+                      description: 'Whether the virtual machine keeps running after the test has ended (`Never`, `OnFailure` or `Always`), so a developer can still send commands to the guest. Defaults to `Never`: it is powered off, and its pod stays Completed with its logs'
+                      enum:
+                      - Never
+                      - OnFailure
+                      - Always
+                      type: string
+                  required:
+                  - repository
+                  - ref
+                  - command
+                  type: object
+              required:
+              - identityPoolName
+              - version
+              type: object
+            status:
+              properties:
+                phase:
+                  description: Phase of the client
+                  enum:
+                  - Initializing
+                  - Installing
+                  - Ready
+                  - Stopped
+                  - Failed
+                  - Deleting
+                  type: string
+                observedGeneration:
+                  type: integer
+                  format: int64
+                identityName:
+                  description: Identity that the client holds
+                  type: string
+                message:
+                  description: Why the client is not ready, or why it has failed
+                  nullable: true
+                  type: string
+              required:
+              - phase
+              - observedGeneration
+              type: object
+          required:
+          - spec
+          type: object

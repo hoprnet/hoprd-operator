@@ -16,6 +16,27 @@ pub const IDENTITY_CLAIM_HOLDER_PREFIX: &str = "claim/";
 /// Single key of the `Secret` created for a bound claim: a JSON with one element per identity under `nodes`
 pub const IDENTITY_CLAIM_SECRET_IDENTITIES_FILE: &str = "identities.json";
 
+// Gnosis VPN clients
+/// Prefix of the holder name stored in `IdentityHoprd.status.hoprdNodeName` while a `GnosisVPNClient` holds the identity.
+/// It contains a `/`, which a Hoprd node name can never have, so it cannot collide with a node
+pub const GNOSIS_VPN_CLIENT_HOLDER_PREFIX: &str = "gvpn-client/";
+/// Value of the `app.kubernetes.io/component` label of the resources of a `GnosisVPNClient`
+pub const GNOSIS_VPN_CLIENT_COMPONENT: &str = "gnosis-vpn-client";
+/// Seconds the guest has to finish the installation and get its exit nodes before the client is marked as `Failed`
+pub const GNOSIS_VPN_INSTALL_TIMEOUT_SECONDS: i64 = 900;
+/// Label of the `GnosisVPNClient`s of a `GnosisVPNTestRun`, with the name of the run as value
+pub const LABEL_TEST_RUN: &str = "hoprnet.org/test-run";
+pub const LABEL_TEST_SCENARIO: &str = "hoprnet.org/test-scenario";
+/// Labels of the `GnosisVPNClient`s of a run with the test case they run and the environment they run in
+pub const LABEL_TEST_CASE: &str = "hoprnet.org/test-case";
+pub const LABEL_TEST_ENVIRONMENT: &str = "hoprnet.org/test-environment";
+/// The OTLP collector only accepts the traffic of the pods with this label (its NetworkPolicy `hoprnet-collector-allow-otlp-senders`)
+pub const LABEL_OPENTELEMETRY_ACCESS: &str = "network-policy.hoprnet.org/opentelemetry";
+/// Extra seconds that a run is given on top of the install and script limits before it is failed
+pub const GNOSIS_VPN_TEST_RUN_MARGIN_SECONDS: i64 = 300;
+/// User of the guest that runs the Gnosis VPN client. The client refuses to run as root
+pub const GNOSIS_VPN_GUEST_USER: &str = "ubuntu";
+
 // Annotations
 pub const ANNOTATION_LAST_CONFIGURATION: &str = "kubectl.kubernetes.io/last-applied-configuration";
 pub const ANNOTATION_IDENTITY_POOL_DELETION_ACCOUNTED: &str = "hoprds.hoprnet.org/identity-pool-deletion-accounted";
@@ -56,3 +77,9 @@ pub const HOPRD_OTLP_ENDPOINT: &str = "HOPRD_OTLP_ENDPOINT";
 pub const HOPRD_OTEL_SIGNALS: &str = "HOPRD_OTEL_SIGNALS";
 pub const HOPRD_METRIC_EXPORT_INTERVAL: &str = "HOPRD_METRIC_EXPORT_INTERVAL";
 pub const HOPRD_OTEL_EXPORT_LABELS: &str = "HOPRD_OTEL_EXPORT_LABELS";
+
+/// The OTLP collector the clients send their metrics to: its namespace, the value of its label `app.kubernetes.io/instance` and its ports
+pub const OTLP_COLLECTOR_NAMESPACE: &str = "opentelemetry";
+pub const OTLP_COLLECTOR_INSTANCE: &str = "opentelemetry.opentelemetry-kube-stack-hoprnet";
+pub const OTLP_GRPC_PORT: i32 = 4317;
+pub const OTLP_HTTP_PORT: i32 = 4318;

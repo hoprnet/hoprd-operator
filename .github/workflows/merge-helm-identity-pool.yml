@@ -1,0 +1,33 @@
+---
+################################################################################
+# Merge pipeline for the identity-pool Helm chart
+#
+# Runs when a pull request touching the chart is merged into master and publishes
+# the chart with the pull request version (<Chart.yaml version>-pr.<number>).
+# Releases are cut with release.yaml.
+################################################################################
+name: 'Merge Helm chart Identity pool'
+on:
+  pull_request:
+    types:
+      - closed
+    branches:
+      - master
+    paths:
+      - "charts/identity-pool/**"
+concurrency:
+  group: merge-helm-identity-pool
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  helm-chart:
+    name: Helm Chart
+    if: github.event.pull_request.merged == true
+    uses: ./.github/workflows/helm-chart.yaml
+    permissions:
+      contents: write # zizmor: ignore[excessive-permissions]
+      id-token: write # zizmor: ignore[excessive-permissions]
+    with:
+      chart_name: identity-pool
+      publish: true

@@ -40,6 +40,8 @@ data:
     identity_claim:
       max_lifetime_hours: {{ .Values.hoprdOperator.identityClaim.maxLifetimeHours }}
       max_amount: {{ .Values.hoprdOperator.identityClaim.maxAmount }}
+    gnosis_vpn_client:
+      image: {{ .Values.hoprdOperator.gnosisVpnClient.image | quote }}
     webhook:
       crt_file: /tls/tls.crt
       key_file: /tls/tls.key
