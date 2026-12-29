@@ -119,6 +119,7 @@ rules:
   resources:
   - pods/exec
   verbs:
+  - get # the websocket exec of the client library is a GET
   - create
 - apiGroups:
   - "apps"
